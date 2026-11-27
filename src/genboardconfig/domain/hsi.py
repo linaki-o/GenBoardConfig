@@ -45,16 +45,15 @@ RE_TRAILING_CHIP_PIN = re.compile(r"(?:^|_)(P[A-Z]{1,2}[0-9]+)$")
 
 
 def parse_chip_pin(text: str) -> tuple[str, int] | None:
-    """把 `PC1` / `PK1/PWMB` / `PB6` 解析为 (端口, 位号)。"""
+    """把 `PC1` / `PK1/PWMB` / `_PH7/SLE2_TX` / `PK0*/URX5` 解析为 (端口, 位号)。"""
     raw = (text or "").strip().upper().replace(" ", "")
     if not raw:
         return None
-    head = raw.split("/")[0]
+    head = raw.split("/")[0].lstrip("_").rstrip("*")
     m = RE_CHIP_PIN.match(head)
     if not m:
         return None
     return m.group(1), int(m.group(2))
-
 
 def chip_pin_text(port: str, bit: int | None) -> str:
     """统一成 Excel 记法：端口 C + 位 1 → `PC1`。"""

@@ -10,6 +10,7 @@ from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 
 from ...domain.models import ExpectedAttribute, GPIORequirement
+from ...domain.excel_schema import ExcelSchema
 from ...domain.normalize import (
     clean_text,
     norm_gpio_num,
@@ -17,6 +18,37 @@ from ...domain.normalize import (
     norm_pin,
     norm_value,
 )
+
+
+def expand_merged_rows(ws) -> list[tuple[Any, ...]]:
+    """读取工作表全部行，并将合并单元格左上角的值展开到区域内空单元格。"""
+    raw_rows = [list(r) for r in ws.iter_rows(values_only=True)]
+    if not raw_rows:
+        return []
+    merged = getattr(ws, "merged_cells", None)
+    ranges = list(merged.ranges) if merged is not None else []
+    if ranges:
+        max_rows = len(raw_rows)
+        for cell_range in ranges:
+            min_row = cell_range.min_row - 1
+            max_row = min(cell_range.max_row - 1, max_rows - 1)
+            min_col = cell_range.min_col - 1
+            max_col = cell_range.max_col - 1
+            if min_row < 0 or min_row >= max_rows:
+                continue
+            if min_col < 0 or min_col >= len(raw_rows[min_row]):
+                continue
+            top_val = raw_rows[min_row][min_col]
+            if top_val is None:
+                continue
+            for r_idx in range(min_row, max_row + 1):
+                row = raw_rows[r_idx]
+                if len(row) <= max_col:
+                    row.extend([None] * (max_col + 1 - len(row)))
+                for c_idx in range(min_col, max_col + 1):
+                    if row[c_idx] is None:
+                        row[c_idx] = top_val
+    return [tuple(r) for r in raw_rows]
 
 
 @dataclass
@@ -92,36 +124,122 @@ class ExcelParser:
     ):
         self.profile = profile
         self._field_override: dict[str, str] = {}
+        self._active_schema: ExcelSchema | None = None
         if profile is not None:
             self.mapper = ColumnMapper({"fields": profile.columns})
         else:
             self.mapper = ColumnMapper(mapping_cfg or {})
 
-    def parse(self, path: str | Path, sheet: str | None = None) -> ExcelParseResult:
+    def parse(
+        self,
+        path: str | Path,
+        sheet: str | None = None,
+        schema: ExcelSchema | None = None,
+    ) -> ExcelParseResult:
         path = Path(path)
         result = ExcelParseResult()
+        self._field_override = {}
+        self._active_schema = schema if (schema is not None and schema.sheet_name) else None
         wb = load_workbook(path, data_only=True, read_only=False)
         try:
-            for ws in wb.worksheets:
-                if sheet and ws.title != sheet:
-                    continue
-                if not sheet and self.profile is not None:
-                    if not self.profile.match_sheet(ws.title):
+            if self._active_schema is not None:
+                target = self._active_schema.sheet_name
+                if target in wb.sheetnames:
+                    info = self._parse_sheet_with_schema(
+                        wb[target], self._active_schema, result
+                    )
+                    result.sheets.append(info)
+                else:
+                    result.warnings.append(
+                        f"[{target}] 指定的 Sheet 不存在于工作簿中"
+                    )
+            else:
+                for ws in wb.worksheets:
+                    if sheet and ws.title != sheet:
                         continue
-                info = self._parse_sheet(ws, result)
-                result.sheets.append(info)
+                    if not sheet and self.profile is not None:
+                        if not self.profile.match_sheet(ws.title):
+                            continue
+                    info = self._parse_sheet(ws, result)
+                    result.sheets.append(info)
         finally:
             wb.close()
+            self._active_schema = None
         result.column_mapping = {
             str(i): f for s in result.sheets for i, f in s.columns.items()
         }
         return result
 
-    def _parse_sheet(self, ws, result: ExcelParseResult) -> SheetInfo:
-        rows = list(ws.iter_rows(values_only=True))
+    def _parse_sheet_with_schema(
+        self, ws, schema: ExcelSchema, result: ExcelParseResult
+    ) -> SheetInfo:
+        rows = expand_merged_rows(ws)
         if not rows:
             return SheetInfo(name=ws.title, header_row=0)
+        header_row_idx = max(0, min(schema.header_row - 1, len(rows) - 1))
+        info = SheetInfo(
+            name=ws.title,
+            header_row=header_row_idx + 1,
+            columns={int(k): v for k, v in schema.columns.items() if v},
+        )
+        data_rows = [
+            (idx, row)
+            for idx, row in enumerate(rows[header_row_idx + 1 :], start=header_row_idx + 2)
+            if row is not None and any(clean_text(v) for v in row)
+        ]
+        kept: list[tuple[int, dict[str, str]]] = []
+        for row_idx, row in data_rows:
+            record = self._row_to_record(row, info.columns)
+            if not any(record.values()):
+                continue
+            if self._is_footnote(record):
+                continue
+            kept.append((row_idx, record))
 
+        if schema.filter_field and schema.filter_values:
+            allowed = {str(v).strip().upper() for v in schema.filter_values if str(v).strip()}
+            selected: list[tuple[int, dict[str, str]]] = []
+            skipped: dict[str, int] = {}
+            for row_idx, record in kept:
+                raw_val = (record.get(schema.filter_field, "") or "").strip()
+                mapped_val = self._map_value(schema.filter_field, schema.filter_field, raw_val)
+                if raw_val.upper() in allowed or mapped_val.upper() in allowed:
+                    selected.append((row_idx, record))
+                else:
+                    key = raw_val.upper() or "(空)"
+                    skipped[key] = skipped.get(key, 0) + 1
+            kept = selected
+            result.filter_stats = {
+                "field": schema.filter_field,
+                "values": list(schema.filter_values),
+                "mapped": schema.filter_field in info.columns.values(),
+                "kept": len(kept),
+                "skipped": sum(skipped.values()),
+                "skipped_values": skipped,
+                "used_field": schema.filter_field,
+                "used_values": list(schema.filter_values),
+                "fallback": False,
+            }
+            if (
+                self.profile is not None
+                and self.profile.filter_field
+                and schema.filter_field != self.profile.filter_field
+            ):
+                self._field_override[self.profile.filter_field] = schema.filter_field
+
+        req_no = 0
+        for row_idx, record in kept:
+            req_no += 1
+            result.requirements.append(
+                self._build_requirement(record, ws.title, row_idx, req_no)
+            )
+        info.row_count = req_no
+        return info
+
+    def _parse_sheet(self, ws, result: ExcelParseResult) -> SheetInfo:
+        rows = expand_merged_rows(ws)
+        if not rows:
+            return SheetInfo(name=ws.title, header_row=0)
         header_row_idx, header_values = self._locate_header(rows)
         info = SheetInfo(name=ws.title, header_row=header_row_idx + 1)
         if header_row_idx < 0:
@@ -357,6 +475,46 @@ class ExcelParser:
             self._apply_profile(requirement, record)
         return requirement
 
+    def _is_na(self, raw: str) -> bool:
+        text = (raw or "").strip().upper()
+        if not text:
+            return False
+        if self.profile is not None and self.profile.is_na(text):
+            return True
+        if self._active_schema is not None:
+            extra_na = {str(v).strip().upper() for v in self._active_schema.na_values}
+            if text in extra_na:
+                return True
+        return False
+
+    def _map_value(self, attr_name: str, source_field: str, raw: str) -> str:
+        text = (raw or "").strip()
+        if not text:
+            return ""
+        # 1) 优先查活跃 ExcelSchema 的 value_map（同时支持属性名与源字段名）
+        if self._active_schema is not None and self._active_schema.value_map:
+            for key_name in (attr_name, source_field):
+                if not key_name:
+                    continue
+                mapping = self._active_schema.value_map.get(key_name) or {}
+                if text in mapping:
+                    return mapping[text]
+                for k, v in mapping.items():
+                    if k.lower() == text.lower():
+                        return v
+        # 2) 回退到 Profile 内置 value_map（兼容 rtk.yaml elec_type ↔ gpio_type）
+        if self.profile is not None:
+            for key_name in (attr_name, source_field):
+                if not key_name:
+                    continue
+                mapping = self.profile.value_map.get(key_name) or {}
+                if text in mapping:
+                    return mapping[text]
+                for k, v in mapping.items():
+                    if k.lower() == text.lower():
+                        return v
+        return text.upper()
+
     def _apply_profile(
         self, requirement: GPIORequirement, record: dict[str, str]
     ) -> None:
@@ -370,14 +528,14 @@ class ExcelParser:
         for spec in profile.attributes:
             source_field = self._field_override.get(spec.from_field, spec.from_field)
             raw = record.get(source_field, "") if source_field else ""
-            is_na = profile.is_na(raw) if raw else False
+            is_na = self._is_na(raw) if raw else False
             requirement.attributes.append(
                 ExpectedAttribute(
                     name=spec.name,
                     label=spec.label,
                     source_field=source_field,
                     value=raw,
-                    normalized="" if is_na else profile.map_value(spec.name, raw),
+                    normalized="" if is_na else self._map_value(spec.name, spec.from_field, raw),
                     checkable=spec.checkable and bool(raw) and not is_na,
                     check=spec.check,
                     note="Excel 标注为 NA，不参与判定" if is_na else "",

@@ -438,3 +438,50 @@ def test_detect_series_on_real_samples():
         headers = list((root / folder).glob("*.h")) if (root / folder).exists() else []
         for header in headers:
             assert detect_series(header) == "rtk", header.name
+
+
+def test_rtk_bidirectional_io_row_does_not_crash():
+    """当所有属性均为 not_applicable (checkable=False) 时，不应触发 max() empty 错误。"""
+    from genboardconfig.domain.models import ExpectedAttribute, GPIORequirement
+    from genboardconfig.domain.profiles import Profile
+    from genboardconfig.domain.rtk import RtkEngine
+    from genboardconfig.infra.cconfig.rtk_pinshare import RtkPinshareParser
+
+    profile = Profile.load(Path(__file__).resolve().parent.parent / "config" / "profiles" / "rtk.yaml")
+    c_text = (
+        "// Function : SPI_WP\n"
+        "// Pinshare : 0x1000\n"
+        "#define _PIN_125 (_PIN_125_GPO_PP)\n"
+        "typedef enum { _PIN_125_GPI = 0x00, _PIN_125_GPO_PP = 0x01 } EnumPinshareInfoPIN125;\n"
+    )
+    entries = RtkPinshareParser().parse_text(c_text).entries
+    req = GPIORequirement(
+        id="R0001",
+        sheet="HSI",
+        row_no=24,
+        net_name="SPI_WP",
+        pin_name_raw="FLASH_WP(App)/GPIO",
+        attributes=[
+            ExpectedAttribute(
+                name="elec_type",
+                label="方向/类别",
+                source_field="gpio_type",
+                value="I/O: Bi-direction",
+                normalized="I/O",
+                checkable=True,
+                check="rtk_electrical",
+            ),
+            ExpectedAttribute(
+                name="io_type",
+                label="输出类型",
+                source_field="io_type",
+                value="Push-Pull Output",
+                normalized="GPO_PP",
+                checkable=True,
+                check="rtk_io_type",
+            ),
+        ],
+    )
+    results = RtkEngine(profile, entries).check([req])
+    assert len(results) == 1
+    assert results[0].status.value == "not_applicable"

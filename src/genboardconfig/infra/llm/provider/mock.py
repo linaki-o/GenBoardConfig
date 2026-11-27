@@ -75,7 +75,9 @@ class MockProvider(LLMProvider):
         except json.JSONDecodeError:
             return LLMResponse(error="MockProvider: 请求负载不是合法 JSON")
 
-        if "columns" in payload and "requirements" not in payload:
+        if payload.get("task") == "infer_excel_schema":
+            result = self._infer_excel_schema(payload)
+        elif "columns" in payload and "requirements" not in payload:
             result = self._identify_columns(payload)
         elif "items" in payload and "requirements" not in payload:
             if payload.get("items") and "excel_function" in payload["items"][0]:
@@ -108,6 +110,35 @@ class MockProvider(LLMProvider):
                     break
             columns.append({"index": idx, "field": field_name, "confidence": 0.8 if field_name else 0.2})
         return {"columns": columns}
+
+    def _infer_excel_schema(self, payload: dict) -> dict:
+        """离线启发式表结构推断（用于无密钥单测与离屏冒烟）。"""
+        sheets = payload.get("sheets") or []
+        if not sheets:
+            return {"sheet_name": "", "header_row": 1, "columns": [], "confidence": 0.0}
+        sheet = sheets[0]
+        allowed = set((payload.get("contract") or {}).get("allowed_fields") or [])
+        cols = []
+        for col in sheet.get("columns") or []:
+            hdr = str(col.get("header") or "").lower()
+            matched = ""
+            for fld in sorted(allowed):
+                if fld.replace("_", " ") in hdr or fld in hdr:
+                    matched = fld
+                    break
+            if matched:
+                cols.append({"col_index": col["index"], "field": matched, "confidence": 0.75})
+        return {
+            "sheet_name": sheet.get("name", ""),
+            "header_row": 1,
+            "columns": cols,
+            "filter_field": "gpio_type" if "gpio_type" in allowed else "",
+            "filter_values": [],
+            "value_map": [],
+            "na_values": [],
+            "confidence": 0.6,
+            "notes": "MockProvider 离线启发式初猜",
+        }
 
     def _review_functions(self, payload: dict) -> dict:
         """功能名等效关系（离线启发式）。"""

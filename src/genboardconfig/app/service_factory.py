@@ -181,3 +181,16 @@ def build_check_usecase(
 
 def build_apply_usecase() -> ApplyUseCase:
     return ApplyUseCase()
+
+
+def build_schema_resolver(
+    settings: Settings,
+    orchestrator: LLMOrchestrator | None = None,
+):
+    """构建四级 Excel Schema 解析器（模板目录位于 config/excel_templates/）。"""
+    from ..infra.excel.schema_resolver import ExcelSchemaResolver
+    from ..infra.excel.template_store import ExcelTemplateStore
+
+    store = ExcelTemplateStore(Path(settings.config_dir) / "excel_templates")
+    orch = orchestrator if orchestrator is not None else build_orchestrator(settings)
+    return ExcelSchemaResolver(template_store=store, orchestrator=orch)

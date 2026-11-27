@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from ..domain.excel_schema import ExcelSchema
 from ..domain.hsi import HsiEngine, parse_chip_pin
 from ..domain.matcher import Matcher
 from ..domain.models import (
@@ -61,15 +62,16 @@ class CheckUseCase:
         session: Session,
         progress: ProgressFn | None = None,
         use_llm: bool = True,
+        schema: ExcelSchema | None = None,
     ) -> CheckResult:
         def report(message: str, percent: float) -> None:
             if progress:
                 progress(message, percent)
 
         report("解析 Excel ...", 0.05)
-        excel_result = self.excel_parser.parse(session.excel_path)
+        active_schema = schema if (schema is not None and schema.sheet_name) else None
+        excel_result = self.excel_parser.parse(session.excel_path, schema=active_schema)
         report(f"Excel 解析完成：{len(excel_result.requirements)} 行", 0.2)
-
         report("解析 C 配置文件 ...", 0.3)
         c_result = self.c_parser.parse(session.c_path)
         report(f"C 文件解析完成：{len(c_result.entries)} 个配置项", 0.42)
@@ -94,6 +96,10 @@ class CheckUseCase:
         extra: dict = {"profile": self.profile.id if self.profile else "generic"}
         if excel_result.filter_stats:
             extra["filter_stats"] = excel_result.filter_stats
+        if schema is not None:
+            extra["schema_source"] = schema.source
+            if schema.template_id:
+                extra["template_id"] = schema.template_id
         check_result = CheckResult(
             requirements=excel_result.requirements,
             entries=c_result.entries,

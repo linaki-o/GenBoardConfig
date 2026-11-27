@@ -67,7 +67,11 @@ class OpenAICompatibleProvider(LLMProvider):
                     last_error = redact(
                         f"HTTP {resp.status_code}: {resp.text[:300]}", self.api_key
                     )
-                    if resp.status_code in (401, 403, 404):
+                    # 部分兼容网关不支持 response_format=json_schema，400 时降级为纯 JSON 输出重试一次
+                    if resp.status_code == 400 and "response_format" in payload:
+                        payload.pop("response_format", None)
+                        continue
+                    if resp.status_code in (400, 401, 403, 404):
                         break
                     time.sleep(min(2 ** attempt, 8))
                     continue

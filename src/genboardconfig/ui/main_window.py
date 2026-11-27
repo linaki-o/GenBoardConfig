@@ -37,9 +37,11 @@ from ..app.report_usecase import ReportUseCase
 from ..app.service_factory import (
     build_apply_usecase,
     build_check_usecase,
+    build_schema_resolver,
     detect_series,
     profile_for_series,
 )
+from ..domain.excel_schema import ExcelSchema, SchemaResolution, series_contract
 from ..domain.models import (
     STATUS_LABELS,
     ChangeType,
@@ -52,6 +54,7 @@ from .models import ResultTableModel, entries_model, excel_model
 from .compare_view import CompareView
 from .delegates import RowBorderDelegate
 from .widgets import DiffView, SidePanel, StatCards
+from .schema_dialog import ExcelSchemaDialog
 from .workers import Worker
 
 EXCEL_FILTER = "Excel 文件 (*.xlsx *.xlsm);;所有文件 (*.*)"
@@ -119,12 +122,13 @@ class MainWindow(QMainWindow):
         self.settings: Settings = load_settings()
         self.session = Session()
         self.profile = None
+        self._series: str = ""
+        self._manual_schema: ExcelSchema | None = None
         self.check_usecase: CheckUseCase = build_check_usecase(self.settings)
         self.apply_usecase: ApplyUseCase = build_apply_usecase()
         self.report_usecase = ReportUseCase()
         self.worker: Worker | None = None
         self.preview: ApplyOutcome | None = None
-
         # 侧栏可见性偏好：左侧「核对概览」默认折叠，右侧「条目详情」默认展开
         self._left_dock_visible = False
         self._right_dock_visible = True
@@ -185,7 +189,6 @@ class MainWindow(QMainWindow):
         self.btn_check.setObjectName("primaryBtn")
         self.btn_check.clicked.connect(self._start_check)
         row.addWidget(self.btn_check)
-
         self.btn_stop = QPushButton("停止")
         self.btn_stop.clicked.connect(self._stop)
         row.addWidget(self.btn_stop)
@@ -380,6 +383,11 @@ class MainWindow(QMainWindow):
         act_settings.setShortcut(QKeySequence("Ctrl+,"))
         act_settings.triggered.connect(self._open_settings)
         self.addAction(act_settings)
+        self.act_schema = QAction("表结构映射", self)
+        self.act_schema.setShortcut(QKeySequence("Ctrl+M"))
+        self.act_schema.setToolTip("查看或手动调整 Excel Sheet、列映射、行过滤与非标取值")
+        self.act_schema.triggered.connect(self._open_schema_dialog)
+        self.addAction(self.act_schema)
         act_check = QAction("开始核对", self)
         act_check.setShortcut(QKeySequence("Ctrl+R"))
         act_check.triggered.connect(self._start_check)
@@ -392,6 +400,10 @@ class MainWindow(QMainWindow):
         menu = self.menuBar().addMenu("文件")
         menu.addAction(act_check)
         menu.addAction(act_report)
+
+        # 表结构映射放在上方标题栏（菜单栏）
+        schema_menu = self.menuBar().addMenu("表结构映射")
+        schema_menu.addAction(self.act_schema)
 
         # 设置放在最上方的导航栏里
         settings_menu = self.menuBar().addMenu("设置")
@@ -472,10 +484,15 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # 交互
     # ------------------------------------------------------------------
+    def _on_excel_changed(self) -> None:
+        """切换 Excel 文件时清空旧的手动表结构映射。"""
+        self._manual_schema = None
+
     def _pick_excel(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "选择 GPIO 分配表", "", EXCEL_FILTER)
         if path:
             self.excel_edit.setText(path)
+            self._on_excel_changed()
             self._detect_profile()
             self._update_actions()
 
@@ -485,6 +502,9 @@ class MainWindow(QMainWindow):
         c_path = self.c_edit.text()
         if series == "auto":
             series = detect_series(c_path) if c_path else "ntk"
+        if series != self._series:
+            self._series = series
+            self._manual_schema = None
         profile = profile_for_series(self.settings, series)
         if profile is None:
             self.profile = None
@@ -510,46 +530,174 @@ class MainWindow(QMainWindow):
 
     def _update_actions(self) -> None:
         ready = bool(self.excel_edit.text()) and bool(self.c_edit.text())
+        if hasattr(self, "act_schema"):
+            self.act_schema.setEnabled(ready and (self.worker is None))
         self.btn_check.setEnabled(ready and (self.worker is None))
         self.btn_stop.setEnabled(self.worker is not None)
         has_result = bool(self.session.check_result.results)
         self.btn_apply.setEnabled(has_result and self.worker is None)
         self.btn_report.setEnabled(has_result)
-
     def _log(self, text: str) -> None:
         self.log_view.append(text)
         self.log_view.verticalScrollBar().setValue(
             self.log_view.verticalScrollBar().maximum()
         )
 
+    def _open_schema_dialog(self) -> None:
+        """手动打开表结构映射弹窗查看或调整。"""
+        excel_path = self.excel_edit.text()
+        c_path = self.c_edit.text()
+        if not excel_path or not c_path:
+            QMessageBox.information(self, "提示", "请先选择 GPIO Excel 表和板级 C 配置文件。")
+            return
+        try:
+            resolver = build_schema_resolver(self.settings, self.check_usecase.orchestrator)
+            resolution = resolver.resolve(
+                excel_path,
+                self.profile,
+                manual_schema=self._manual_schema,
+                use_llm=False,
+            )
+            use_llm = bool(self.settings.get("check.use_llm", True))
+            re_infer = (
+                (lambda: resolver.resolve(excel_path, self.profile, use_llm=True, force_llm=True))
+                if use_llm
+                else None
+            )
+            initial_tpl_name = ""
+            if resolution.schema.template_id:
+                tpl = resolver.template_store.get(resolution.schema.template_id)
+                if tpl is not None:
+                    initial_tpl_name = tpl.name
+            dlg = ExcelSchemaDialog(
+                excel_path,
+                resolution,
+                series_contract(self.profile),
+                self.profile,
+                re_infer_fn=re_infer,
+                initial_template_name=initial_tpl_name,
+                parent=self,
+            )
+            if dlg.exec() == ExcelSchemaDialog.Accepted:
+                schema = dlg.result_schema()
+                if dlg.should_save_template():
+                    saved = resolver.template_store.save(schema, name=dlg.template_name())
+                    self._log(f"已保存表结构模板：{saved.name}")
+                self._manual_schema = schema
+                self._log(f"已更新表结构映射：Sheet={schema.sheet_name} 表头第 {schema.header_row} 行")
+        except Exception as exc:  # noqa: BLE001
+            self._log(f"表结构映射出错：{exc}")
+            QMessageBox.critical(self, "表结构映射出错", f"打开或保存表结构映射时发生错误：\n{exc}")
+
     def _start_check(self) -> None:
         if self.worker is not None:
             return
-        self.session = Session(excel_path=self.excel_edit.text(), c_path=self.c_edit.text())
+        excel_path = self.excel_edit.text()
+        c_path = self.c_edit.text()
+        self.session = Session(excel_path=excel_path, c_path=c_path)
         self.result_model.set_result(None)
         self.diff_view.set_diff("")
         self.stat_cards.set_counts({})
         self.tabs.setCurrentIndex(0)
-        self._log(f"=== 开始核对 === Excel={self.session.excel_path} C={self.session.c_path}")
+        self._log(f"=== 开始核对 === Excel={excel_path} C={c_path}")
 
         use_llm = bool(self.settings.get("check.use_llm", True))
         provider = self.check_usecase.orchestrator.provider if self.check_usecase.orchestrator else None
         self._log(f"模型后端：{provider.name if provider else '无'}；启用大模型核对：{use_llm}")
 
-        def task(progress):
-            return self.check_usecase.run(
-                self.session, progress=progress, use_llm=use_llm
+        resolver = build_schema_resolver(self.settings, self.check_usecase.orchestrator)
+
+        def phase1(progress):
+            progress("识别 Excel 表结构 ...", 0.03)
+            return resolver.resolve(
+                excel_path,
+                self.profile,
+                manual_schema=self._manual_schema,
+                use_llm=use_llm,
+                prefer_llm_when_not_builtin=use_llm,
             )
 
-        self.worker = Worker(task, self)
-        self.worker.progress.connect(self._on_progress)
-        self.worker.log.connect(self._log)
-        self.worker.completed.connect(self._on_check_done)
-        self.worker.failed.connect(self._on_failed)
-        self.worker.finished.connect(self._on_worker_finished)
+        phase1_worker = Worker(phase1, self)
+        self.worker = phase1_worker
+        phase1_worker.progress.connect(self._on_progress)
+        phase1_worker.log.connect(self._log)
+        phase1_worker.completed.connect(
+            lambda res: self._on_schema_resolved(res, resolver, use_llm)
+        )
+        phase1_worker.failed.connect(self._on_failed)
+        phase1_worker.finished.connect(lambda w=phase1_worker: self._on_worker_finished(w))
         self._update_actions()
-        self.worker.start()
+        phase1_worker.start()
 
+    def _on_schema_resolved(
+        self, resolution: SchemaResolution | None, resolver, use_llm: bool
+    ) -> None:
+        if resolution is None:
+            self._log("核对已取消")
+            return
+        try:
+            schema = resolution.schema
+            if resolution.needs_confirmation:
+                self._log(f"触发新表结构确认：{resolution.reason}")
+                if use_llm and schema.source != "llm" and "失败" in (resolution.reason or ""):
+                    QMessageBox.warning(
+                        self,
+                        "大模型表结构识别提示",
+                        f"{resolution.reason}\n\n请在接下来的窗口中手动核对或调整映射。",
+                    )
+                excel_path = self.session.excel_path
+                re_infer = (
+                    (lambda: resolver.resolve(excel_path, self.profile, use_llm=True, force_llm=True))
+                    if use_llm
+                    else None
+                )
+                initial_tpl_name = ""
+                if resolution.schema.template_id:
+                    tpl = resolver.template_store.get(resolution.schema.template_id)
+                    if tpl is not None:
+                        initial_tpl_name = tpl.name
+                dlg = ExcelSchemaDialog(
+                    excel_path,
+                    resolution,
+                    series_contract(self.profile),
+                    self.profile,
+                    re_infer_fn=re_infer,
+                    initial_template_name=initial_tpl_name,
+                    parent=self,
+                )
+                if dlg.exec() != ExcelSchemaDialog.Accepted:
+                    self._log("用户取消了表结构确认，中止核对")
+                    return
+                schema = dlg.result_schema()
+                if dlg.should_save_template():
+                    saved = resolver.template_store.save(schema, name=dlg.template_name())
+                    self._log(f"已保存表结构模板：{saved.name}")
+                self._manual_schema = schema
+
+            # 启动阶段 2：实际核对
+            self.worker = None
+            self._run_check_phase2(schema, use_llm)
+        except Exception as exc:  # noqa: BLE001
+            self.worker = None
+            self._update_actions()
+            self._log(f"表结构确认/启动核对出错：{exc}")
+            QMessageBox.critical(self, "核对失败", f"表结构确认或启动核对时发生错误：\n{exc}")
+
+    def _run_check_phase2(self, schema: ExcelSchema, use_llm: bool) -> None:
+        def task(progress):
+            return self.check_usecase.run(
+                self.session, progress=progress, use_llm=use_llm, schema=schema
+            )
+
+        phase2_worker = Worker(task, self)
+        self.worker = phase2_worker
+        phase2_worker.progress.connect(self._on_progress)
+        phase2_worker.log.connect(self._log)
+        phase2_worker.completed.connect(self._on_check_done)
+        phase2_worker.failed.connect(self._on_failed)
+        phase2_worker.finished.connect(lambda w=phase2_worker: self._on_worker_finished(w))
+        self._update_actions()
+        phase2_worker.start()
     def _stop(self) -> None:
         if self.worker is not None:
             self.worker.cancel()
@@ -614,8 +762,14 @@ class MainWindow(QMainWindow):
         self.status_label.setText("出错")
         QMessageBox.critical(self, "核对失败", message)
 
-    def _on_worker_finished(self) -> None:
+    def _on_worker_finished(self, worker: Worker | None = None) -> None:
+        if worker is not None and worker is not self.worker:
+            worker.deleteLater()
+            return
+        old = self.worker
         self.worker = None
+        if old is not None:
+            old.deleteLater()
         self.progress_bar.setValue(0)
         self._update_actions()
 
@@ -939,9 +1093,8 @@ class MainWindow(QMainWindow):
         dlg = SettingsDialog(self.settings, self, self.profile)
         if dlg.exec():
             self.settings = dlg.settings
-            self.check_usecase = build_check_usecase(self.settings, self.profile)
+            self._detect_profile()
             self._log("设置已保存")
-
 
 def main() -> int:
     import sys

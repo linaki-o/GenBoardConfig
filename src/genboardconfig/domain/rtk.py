@@ -132,18 +132,22 @@ class RtkEngine:
             result.attribute_results.append(name_attr)
 
         checkable = [a for a in result.attribute_results if a.checkable]
-        result.status = max(
-            (a.status for a in checkable),
-            key=lambda s: {
-                CheckStatus.MATCH.value: 0,
-                CheckStatus.NOT_APPLICABLE.value: 1,
-                CheckStatus.UNRESOLVED.value: 2,
-                CheckStatus.AMBIGUOUS.value: 3,
-                CheckStatus.MISSING.value: 4,
-                CheckStatus.MISMATCH.value: 5,
-            }.get(s, 0),
-        )
-        result.confidence = min((a.confidence for a in checkable), default=0.6)
+        if not checkable:
+            result.status = CheckStatus.NOT_APPLICABLE
+            result.confidence = 0.6
+        else:
+            result.status = max(
+                (a.status for a in checkable),
+                key=lambda s: {
+                    CheckStatus.MATCH.value: 0,
+                    CheckStatus.NOT_APPLICABLE.value: 1,
+                    CheckStatus.UNRESOLVED.value: 2,
+                    CheckStatus.AMBIGUOUS.value: 3,
+                    CheckStatus.MISSING.value: 4,
+                    CheckStatus.MISMATCH.value: 5,
+                }.get(s, 0),
+            )
+            result.confidence = min((a.confidence for a in checkable), default=0.6)
 
         diffs = [
             f"{a.label}：期望 {a.expected}，实际 {a.actual}"
@@ -155,6 +159,8 @@ class RtkEngine:
             notes += f"（网络名 {entry.function}）"
         if diffs:
             notes += "；" + "；".join(diffs)
+        elif not checkable:
+            notes += "；Excel 未给出可判定的方向/输出类型"
         else:
             notes += "；电气属性与 Excel 期望一致"
         result.notes = notes
@@ -180,11 +186,15 @@ class RtkEngine:
 
     def _expected_gpio(self, req: GPIORequirement) -> tuple[str, str]:
         """返回 (期望的通用 GPIO 类型, 期望来源说明)。"""
-        gpio_type = self._attr_value(req, "gpio_type").upper()
-        io_type = self._attr_value(req, "io_type").upper()
+        gpio_type = self._attr_norm(req, "gpio_type").upper()
+        io_raw = self._attr_value(req, "io_type")
+        io_norm = self._attr_norm(req, "io_type").upper()
         # 输出类型列只对输出类信号有效
-        if gpio_type == "OUT" and io_type and io_type in self.expected_io:
-            return self.expected_io[io_type], f"由输出类型「{io_type}」决定"
+        if gpio_type == "OUT" and io_raw:
+            if io_norm in self.generic_gpio:
+                return io_norm, f"由输出类型「{io_raw}」决定"
+            if io_raw.upper() in self.expected_io:
+                return self.expected_io[io_raw.upper()], f"由输出类型「{io_raw}」决定"
         if gpio_type in self.expected_gpio:
             return self.expected_gpio[gpio_type], f"由方向/类别「{gpio_type}」决定"
         return "", ""
@@ -195,6 +205,13 @@ class RtkEngine:
                 return (attr.value or "").strip()
         return ""
 
+    def _attr_norm(self, req: GPIORequirement, field_name: str) -> str:
+        for attr in req.attributes:
+            if attr.source_field == field_name:
+                if not attr.checkable and attr.note:
+                    return ""
+                return (attr.normalized or attr.value or "").strip()
+        return ""
     def _category_of(self, selected: str) -> str:
         """专用功能 → 电气类别。"""
         for category, tokens in self.function_category.items():
@@ -336,24 +353,27 @@ class RtkEngine:
         self, req: GPIORequirement, entry: ConfigEntry, selected: str
     ) -> AttributeResult:
         io_type = self._attr_value(req, "io_type")
-        gpio_type = self._attr_value(req, "gpio_type").upper()
-        if not io_type:
+        io_norm = self._attr_norm(req, "io_type").upper()
+        gpio_type = self._attr_norm(req, "gpio_type").upper()
+        if not io_type or not io_norm:
             return AttributeResult(
                 name="io_type",
                 label="输出类型",
-                expected="",
+                expected=io_type,
                 actual=selected if selected in self.generic_gpio else "",
                 status=CheckStatus.NOT_APPLICABLE,
                 checkable=False,
                 confidence=0.6,
-                notes="Excel 未填输出类型（仅输出类信号需填）",
+                notes="Excel 标注为 NA 或未填输出类型（仅输出类信号需填）"
+                if io_type
+                else "Excel 未填输出类型（仅输出类信号需填）",
             )
         if gpio_type and gpio_type != "OUT":
             return AttributeResult(
                 name="io_type",
                 label="输出类型",
                 expected=io_type,
-                normalized=self._profile_value(req, "io_type"),
+                normalized=io_norm,
                 actual=selected,
                 status=CheckStatus.NOT_APPLICABLE,
                 checkable=False,
@@ -365,14 +385,14 @@ class RtkEngine:
                 name="io_type",
                 label="输出类型",
                 expected=io_type,
-                normalized=self._profile_value(req, "io_type"),
+                normalized=io_norm,
                 actual=selected,
                 status=CheckStatus.NOT_APPLICABLE,
                 checkable=False,
                 confidence=0.6,
                 notes=f"配置使用专用功能 {selected}，开漏/推挽由功能本身决定",
             )
-        target = self.expected_io.get(io_type.upper(), "")
+        target = io_norm if io_norm in self.generic_gpio else self.expected_io.get(io_type.upper(), "")
         if not target:
             return AttributeResult(
                 name="io_type",
@@ -390,7 +410,7 @@ class RtkEngine:
             name="io_type",
             label="输出类型",
             expected=io_type,
-            normalized=self._profile_value(req, "io_type"),
+            normalized=io_norm,
             actual=selected,
             status=CheckStatus.MATCH if same else CheckStatus.MISMATCH,
             checkable=True,
@@ -454,8 +474,7 @@ class RtkEngine:
 
     def gpio_category(self, req: GPIORequirement) -> str:
         """该行 Excel 的 GPIO 类别（G 列），用于喂给模型。"""
-        return (self._attr_value(req, "gpio_type") or "").strip().upper()
-
+        return (self._attr_norm(req, "gpio_type") or "").strip().upper()
     def description_of(self, req: GPIORequirement) -> str:
         """该行 Excel D 列「Description/ Function」，用于喂给模型。"""
         raw = (req.raw or {}).get(self.llm_description_field, "")
@@ -463,10 +482,15 @@ class RtkEngine:
 
     def output_pin_type(self, req: GPIORequirement) -> str:
         """该行 Excel H 列「Output PIN 设定类型」的类别（NA 等占位值按空处理）。"""
-        raw = self._attr_value(req, "io_type")
-        if not raw or self.profile.is_na(raw):
-            return ""
-        return raw.strip()
+        for attr in req.attributes:
+            if attr.source_field == "io_type":
+                if not attr.checkable:
+                    return ""
+                raw = (attr.value or "").strip()
+                if not raw or self.profile.is_na(raw):
+                    return ""
+                return raw
+        return ""
 
     # ------------------------------------------------------------------
     def _profile_value(self, req: GPIORequirement, field_name: str) -> str:

@@ -16,16 +16,19 @@ from ...domain.models import (
     ProposedChange,
     Source,
 )
+from ...domain.excel_schema import ExcelSchema, SeriesContract, WorkbookSummary
 from .masker import Masker
 from .prompt_repo import PROMPT_VERSION, PromptRepo
 from .provider.base import LLMProvider, LLMRequest
 from .schema import (
     CHECK_JSON_SCHEMA,
     COLUMN_JSON_SCHEMA,
+    EXCEL_SCHEMA_JSON_SCHEMA,
     FUNCTION_JSON_SCHEMA,
     SYMBOL_JSON_SCHEMA,
     LlmCheckResponse,
     LlmColumnResponse,
+    LlmExcelSchemaResponse,
     LlmFunctionResponse,
     LlmSymbolResponse,
 )
@@ -220,18 +223,18 @@ class LLMOrchestrator:
                 self._review_failures[rid] = reason
             self._note_failure(reason)
 
-    def _describe_bad_output(self, response) -> str:
+    def _describe_bad_output(self, response, max_tokens: int | None = None) -> str:
         """说明模型为什么没给出可解析的结论。"""
         finish = str(getattr(response, "finish_reason", "") or "").strip()
+        limit = max_tokens if max_tokens is not None else self.review_max_tokens
         if finish == "length":
             return (
-                f"模型输出被 max_tokens={self.review_max_tokens} 截断"
+                f"模型输出被 max_tokens={limit} 截断"
                 "（finish_reason=length），未产出 JSON 结论"
             )
         if finish:
             return f"模型输出未完成（finish_reason={finish}），未产出 JSON 结论"
         return "模型输出无法解析为 JSON 结论"
-
     def _mark_review_failed(self, net_by_id: dict[str, str], reason: str) -> None:
         """记录本批失败原因（既进日志也进统计，便于界面显示真实原因）。"""
         for rid in net_by_id:
@@ -306,6 +309,192 @@ class LLMOrchestrator:
             return LlmColumnResponse.model_validate(response.parsed)
         except Exception:  # noqa: BLE001
             return LlmColumnResponse()
+
+    def infer_excel_schema(
+        self,
+        summary: WorkbookSummary,
+        contract: SeriesContract,
+        unknown_values: dict[str, list[str]] | None = None,
+    ) -> ExcelSchema | None:
+        """单次整表推断 Excel 结构映射与非标取值归一化。"""
+        if not summary.sheets:
+            return None
+        payload: dict[str, Any] = {
+            "task": "infer_excel_schema",
+            "file_name": summary.file_name,
+            "contract": {
+                "series": contract.series,
+                "required_fields": contract.required_fields,
+                "allowed_fields": sorted(contract.allowed_fields),
+                "field_labels": contract.field_labels,
+                "canonical_values": contract.canonical_values,
+            },
+            "sheets": [
+                {
+                    "name": s.name,
+                    "total_rows": s.total_rows,
+                    "total_cols": s.total_cols,
+                    "preview_rows": s.preview_rows[:8],
+                    "columns": [
+                        {
+                            "index": c.index,
+                            "header": c.header,
+                            "samples": c.samples[:3],
+                            # 低基数枚举列（方向/输出类型/电平）保留去重值，高基数名称列只给前 6 个样例即可
+                            "unique_values": c.unique_values[:15]
+                            if len(c.unique_values) <= 15
+                            else c.unique_values[:6],
+                        }
+                        for c in s.columns
+                    ],
+                }
+                for s in summary.sheets
+            ],
+        }
+        if unknown_values:
+            payload["unknown_values"] = unknown_values
+
+        schema_max_tokens = max(self.review_max_tokens, self.max_tokens, 8192)
+        self.stats.events.append(
+            f"→ 请求模型推断 Excel 表结构（{summary.file_name}，系列 {contract.series}）"
+        )
+        response = self.provider.complete(
+            LLMRequest(
+                system=self._system_prompt("infer_excel_schema"),
+                user=self.masker.mask(json.dumps(payload, ensure_ascii=False)),
+                json_schema=EXCEL_SCHEMA_JSON_SCHEMA,
+                temperature=0.0,
+                max_tokens=schema_max_tokens,
+            )
+        )
+        self._absorb(response)
+        if response.error:
+            return None
+        if not isinstance(response.parsed, dict):
+            self._note_failure(self._describe_bad_output(response, max_tokens=schema_max_tokens))
+            return None
+        try:
+            parsed = LlmExcelSchemaResponse.model_validate(response.parsed)
+        except Exception as exc:  # noqa: BLE001
+            self._note_failure(f"Excel Schema 结构校验失败: {exc}")
+            return None
+        sheet = summary.sheet(parsed.sheet_name)
+        if sheet is None:
+            # 兼容模型把带尾随空格的 Sheet 名（如 "NT68290 "）自动 strip 的情况
+            target_stripped = (parsed.sheet_name or "").strip().lower()
+            sheet = next(
+                (s for s in summary.sheets if s.name.strip().lower() == target_stripped),
+                None,
+            )
+        if sheet is None:
+            self._note_failure(f"模型返回的 Sheet 不存在: {parsed.sheet_name!r}")
+            return None
+        allowed_fields = contract.allowed_fields
+        max_cols = max(
+            sheet.total_cols,
+            max((c.index + 1 for c in sheet.columns), default=0),
+        )
+        clean_cols: dict[int, str] = {}
+        field_best: dict[str, tuple[int, float]] = {}
+        dropped_notes: list[str] = []
+        for col_item in parsed.columns:
+            idx = col_item.col_index
+            fld = (col_item.field or "").strip()
+            if idx < 0 or (max_cols > 0 and idx >= max_cols):
+                dropped_notes.append(f"忽略越界列 {idx}")
+                continue
+            if not fld or fld not in allowed_fields:
+                if fld:
+                    dropped_notes.append(f"忽略未知字段 {fld}")
+                continue
+            if idx in clean_cols:
+                continue
+            prev = field_best.get(fld)
+            if prev is not None:
+                prev_idx, prev_conf = prev
+                if col_item.confidence > prev_conf:
+                    clean_cols.pop(prev_idx, None)
+                    clean_cols[idx] = fld
+                    field_best[fld] = (idx, col_item.confidence)
+                    dropped_notes.append(f"重复字段 {fld} 保留列 {idx}，忽略列 {prev_idx}")
+                else:
+                    dropped_notes.append(f"重复字段 {fld} 保留列 {prev_idx}，忽略列 {idx}")
+                continue
+            clean_cols[idx] = fld
+            field_best[fld] = (idx, col_item.confidence)
+
+        header_row = max(1, min(parsed.header_row, max(1, sheet.total_rows)))
+        col_headers = {c.index: c.header for c in sheet.columns}
+        if not col_headers:
+            for r_no, vals in sheet.preview_rows:
+                if r_no == header_row and isinstance(vals, list):
+                    col_headers = {
+                        i: ("" if v is None else str(v).strip())
+                        for i, v in enumerate(vals)
+                    }
+                    break
+
+        raw_vmap: dict[str, dict[str, str]] = {}
+        if isinstance(parsed.value_map, dict):
+            raw_vmap = parsed.value_map
+        elif isinstance(parsed.value_map, list):
+            for item in parsed.value_map:
+                attr = (item.attribute or "").strip()
+                rk = (item.raw_value or "").strip()
+                cv = (item.canonical_value or "").strip()
+                if attr and rk and cv:
+                    raw_vmap.setdefault(attr, {})[rk] = cv
+
+        clean_vmap: dict[str, dict[str, str]] = {}
+        for attr_name, mapping in raw_vmap.items():
+            if not isinstance(mapping, dict):
+                continue
+            allowed_canon = contract.canonical_values.get(attr_name)
+            allowed_upper = (
+                {v.upper(): v for v in allowed_canon} if allowed_canon else None
+            )
+            sub: dict[str, str] = {}
+            for raw_k, target_v in mapping.items():
+                k_str = str(raw_k).strip()
+                v_str = str(target_v).strip()
+                if not k_str or not v_str:
+                    continue
+                if allowed_upper is not None:
+                    canon = allowed_upper.get(v_str.upper())
+                    if canon is None:
+                        dropped_notes.append(
+                            f"忽略非法规范值 {attr_name}:{k_str}→{v_str}"
+                        )
+                        continue
+                    sub[k_str] = canon
+                else:
+                    sub[k_str] = v_str
+            if sub:
+                clean_vmap[attr_name] = sub
+        filter_field = (parsed.filter_field or "").strip()
+        if filter_field and filter_field not in allowed_fields:
+            dropped_notes.append(f"忽略未知过滤列 {filter_field}")
+            filter_field = ""
+
+        notes = (parsed.notes or "").strip()
+        if dropped_notes:
+            suffix = "；".join(dropped_notes)
+            notes = f"{notes}（已清洗：{suffix}）" if notes else f"已清洗：{suffix}"
+
+        return ExcelSchema(
+            series=contract.series,
+            sheet_name=sheet.name,
+            header_row=header_row,
+            columns=clean_cols,
+            column_headers=col_headers,
+            filter_field=filter_field,
+            filter_values=[str(v).strip() for v in parsed.filter_values if str(v).strip()],
+            value_map=clean_vmap,
+            na_values=[str(v).strip() for v in parsed.na_values if str(v).strip()],
+            source="llm",
+            confidence=float(parsed.confidence),
+            notes=notes,
+        )
 
     # ------------------------------------------------------------------
     def _req_payload(

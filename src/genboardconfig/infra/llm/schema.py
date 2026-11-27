@@ -79,6 +79,29 @@ class LlmFunctionResponse(BaseModel):
     results: list[LlmFunctionItem] = Field(default_factory=list)
 
 
+class LlmExcelSchemaColumn(BaseModel):
+    col_index: int
+    field: str = ""
+    confidence: float = 0.0
+
+
+class LlmValueMapEntry(BaseModel):
+    attribute: str
+    raw_value: str
+    canonical_value: str
+
+
+class LlmExcelSchemaResponse(BaseModel):
+    sheet_name: str = ""
+    header_row: int = 1
+    columns: list[LlmExcelSchemaColumn] = Field(default_factory=list)
+    filter_field: str = ""
+    filter_values: list[str] = Field(default_factory=list)
+    value_map: dict[str, dict[str, str]] | list[LlmValueMapEntry] = Field(default_factory=list)
+    na_values: list[str] = Field(default_factory=list)
+    confidence: float = 0.0
+    notes: str = ""
+
 FUNCTION_JSON_SCHEMA: dict[str, Any] = {
     "name": "function_equivalence",
     "strict": True,
@@ -238,5 +261,61 @@ COLUMN_JSON_SCHEMA: dict[str, Any] = {
             }
         },
         "required": ["columns"],
+    },
+}
+
+
+EXCEL_SCHEMA_JSON_SCHEMA: dict[str, Any] = {
+    "name": "excel_schema_inference",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "sheet_name": {"type": "string"},
+            "header_row": {"type": "integer"},
+            "columns": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "col_index": {"type": "integer"},
+                        "field": {"type": "string"},
+                        "confidence": {"type": "number"},
+                    },
+                    "required": ["col_index", "field", "confidence"],
+                },
+            },
+            "filter_field": {"type": "string"},
+            "filter_values": {"type": "array", "items": {"type": "string"}},
+            "value_map": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "attribute": {"type": "string"},
+                        "raw_value": {"type": "string"},
+                        "canonical_value": {"type": "string"},
+                    },
+                    "required": ["attribute", "raw_value", "canonical_value"],
+                },
+            },
+            "na_values": {"type": "array", "items": {"type": "string"}},
+            "confidence": {"type": "number"},
+            "notes": {"type": "string"},
+        },
+        "required": [
+            "sheet_name",
+            "header_row",
+            "columns",
+            "filter_field",
+            "filter_values",
+            "value_map",
+            "na_values",
+            "confidence",
+            "notes",
+        ],
     },
 }
