@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -13,9 +14,28 @@ import yaml
 
 
 def _find_config_dir() -> Path:
+    """定位 config 目录（提示词 / 档案 / 设置）。
+
+    优先级：
+    1. 环境变量 GENBOARDCONFIG_CONFIG
+    2. 打包成 exe 时：exe 同级的 ``config/``（可写，放 settings.local.yaml 与密钥）
+    3. 开发态：从本文件向上找到 ``config/settings.yaml``
+    4. 当前工作目录下的 ``config/``
+    """
     env = os.environ.get("GENBOARDCONFIG_CONFIG")
     if env:
         return Path(env)
+    if getattr(sys, "frozen", False):  # PyInstaller 打包后
+        exe_dir = Path(sys.executable).resolve().parent
+        for candidate in (exe_dir / "config", exe_dir.parent / "config"):
+            if (candidate / "settings.yaml").exists():
+                return candidate
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            bundled = Path(meipass) / "config"
+            if (bundled / "settings.yaml").exists():
+                return bundled
+        return exe_dir / "config"
     here = Path(__file__).resolve()
     for parent in here.parents:
         candidate = parent / "config" / "settings.yaml"

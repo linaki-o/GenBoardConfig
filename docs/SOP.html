@@ -131,6 +131,7 @@ figcaption b{color:var(--ink2)}
   <a class="sub" href="#s1-1">一键启动</a>
   <a class="sub" href="#s1-2">命令行启动</a>
   <a class="sub" href="#s1-3">安装自检</a>
+  <a class="sub" href="#s1-4">打包成 exe</a>
   <a class="h2" href="#s2">2 · 界面分区总览</a>
   <a class="h2" href="#s3">3 · 标准操作流程</a>
   <a class="sub" href="#s3-1">步骤 1 · 选择文件</a>
@@ -310,6 +311,23 @@ retries = 5</code></pre>
 .venv\Scripts\python.exe tools\smoke_real.py
 <span class="c"># 期望输出：真实样例端到端（在副本上做写回，不动原文件）</span></code></pre>
 
+  <h3 id="s1-4">1.4 打包成 exe（分发给他人）</h3>
+  <p>开发机上装好 PyInstaller 后，一条命令出产物：</p>
+<pre><code>.venv\Scripts\python.exe -m pip install pyinstaller
+
+<span class="c"># 目录模式（推荐）：启动快，便于替换文件</span>
+.venv\Scripts\python.exe tools\build_exe.py
+
+<span class="c"># 单文件模式：一个 exe（配置目录放在 exe 同级）</span>
+.venv\Scripts\python.exe tools\build_exe.py --onefile</code></pre>
+  <ul>
+    <li>产物：目录模式 <code>dist\GenBoardConfig\</code>（<code>GenBoardConfig.exe</code> + <code>config\</code> + <code>_internal\</code>）；单文件模式 <code>dist\GenBoardConfig.exe</code> + <code>dist\config\</code>。</li>
+    <li><code>config\</code> <b>不打包进 exe</b>：提示词与档案留在外部可随时改，<code>settings.local.yaml</code> 与 <code>secrets.bin</code> 也需要可写。</li>
+    <li>本机的 <code>settings.local.yaml</code>、<code>secrets.bin</code>（含 API Key）<b>不会被复制</b>，打包版首次运行请在「设置」页重新填后端地址、模型与密钥。</li>
+    <li><code>config\</code> 目录必须可写，请把 exe 放在有写权限的位置（不要放 <code>C:\Program Files\</code>）。</li>
+    <li>验证产物：<code>GenBoardConfig.exe --selftest</code> 会离屏加载配置并构造窗口，逐项打印结果。</li>
+  </ul>
+
   <h4>目录结构速查</h4>
   <div class="tree">
 GenBoardConfig/
@@ -327,7 +345,8 @@ GenBoardConfig/
 │   ├─ NTK/  (…HSI….xlsx  +  BoardCfg.h)
 │   └─ RTK/  (…HSI….XLSX  +  …PINSHARE.h)
 ├─ src/genboardconfig/          <span class="c">← 源码</span>
-├─ tools/                       <span class="c">← 冒烟 / 截图 / 探查脚本</span>
+├─ tools/                       <span class="c">← 冒烟 / 截图 / 探查 / exe 打包</span>
+├─ packaging/                   <span class="c">← exe 入口与 PyInstaller 配置</span>
 └─ <span class="hl">.genboard/</span>                <span class="c">← 运行时自动生成（备份 / 日志）</span>
   </div>
 </section>

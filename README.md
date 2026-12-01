@@ -105,6 +105,42 @@ cmd /c ".venv\Scripts\activate.bat && python -m genboardconfig"
 > `pyproject.toml` 里已声明 `genboardconfig` 控制台入口，执行
 > `.venv\Scripts\python.exe -m pip install -e .` 后可直接用 `genboardconfig` 命令启动。
 
+### 打包成 exe（Windows）
+
+```bash
+.venv\Scripts\python.exe -m pip install pyinstaller
+
+# 目录模式（推荐）：启动快，便于替换文件
+.venv\Scripts\python.exe tools\build_exe.py
+
+# 单文件模式：一个 exe，配置目录放在 exe 同级
+.venv\Scripts\python.exe tools\build_exe.py --onefile
+```
+
+产物：
+
+```
+dist/GenBoardConfig/            ← 目录模式
+├── GenBoardConfig.exe          ← 主程序
+├── config/                     ← 提示词 / 档案 / 设置（可改、可写）
+└── _internal/                  ← Qt 与依赖
+
+dist/GenBoardConfig.exe         ← 单文件模式（配 dist/config/）
+```
+
+要点：
+
+- `config/` **不打包进 exe**，由构建脚本复制到 exe 同级目录——提示词与档案可随时改，
+  `settings.local.yaml` 与 `secrets.bin` 也需要可写。
+- 本机的 `config/settings.local.yaml`、`config/secrets.bin`（含 API Key）**不会被复制**，
+  打包版首次运行请在「设置」页重新填后端地址、模型与密钥。
+- `config/` 目录必须可写，请把 exe 放在有写权限的位置（不要放 `C:\Program Files\`）。
+- 验证产物：`GenBoardConfig.exe --selftest` 会离屏加载配置、构造窗口并打印结果。
+- 打包配置在 `packaging/genboardconfig.spec`（已排除未使用的 Qt 模块，体积约
+  目录模式 126 MB / 单文件 54 MB）。
+- 想换图标：把 `.ico` 放到 `src/genboardconfig/resources/`，在 spec 的 `EXE(...)` 里
+  加 `icon="src/genboardconfig/resources/app.ico"`。
+
 ### 试用
 
 在界面里：选择 `samples/*.xlsx` → 选择 `samples/BoardCfg.h` → **开始核对** → 「不一致」的行默认全部纳入修改 → 应用修改（写回后自动显示 diff）。
@@ -194,7 +230,8 @@ src/genboardconfig/
     diff/ validate/ report/ secrets/
   app/                     用例编排（Check/Apply/Report）+ 服务工厂
   ui/                      PySide6 界面（含 ui/compare_view.py 并排对比视图）
-tools/                     样例生成、端到端冒烟、离屏截图
+tools/                     样例生成、端到端冒烟、离屏截图、exe 打包
+packaging/                 run_gui.py（exe 入口，含 --selftest）+ genboardconfig.spec（PyInstaller 配置）
 tests/                     领域层/解析层/HSI 引擎单测
 samples/                   真实样例（Excel + BoardCfg.h）
 docs/                      需求、架构、比对规则、截图
@@ -216,6 +253,7 @@ python tools/sample_gen.py       :: 生成通用模式样例数据
 python tools/inspect_rtk_excel.py   :: RTK 样例 Excel 结构探查
 python tools/inspect_rtk_cross.py   :: RTK Excel × .h 交叉对照探查
 python tools/inspect_rtk_rules2.py  :: RTK 规则分层量化
+python tools/build_exe.py          :: 打包 Windows exe（--onefile 打单文件）
 ```
 
 ---
