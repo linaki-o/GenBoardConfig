@@ -134,6 +134,11 @@ dist/GenBoardConfig.exe         ← 单文件模式（配 dist/config/）
   `settings.local.yaml` 与 `secrets.bin` 也需要可写。
 - 本机的 `config/settings.local.yaml`、`config/secrets.bin`（含 API Key）**不会被复制**，
   打包版首次运行请在「设置」页重新填后端地址、模型与密钥。
+- **密钥存储与适用范围**：用户在「设置」页填的 API Key 存在 exe 同级的 `config/secrets.bin`，
+  用 **Windows DPAPI（当前用户范围）**加密——数据与「本机 + 当前 Windows 登录账号」绑定，
+  **换用户登录、换一台机器、重装系统后都无法解密**，工具会读不到密钥而报鉴权失败，
+  须在新环境重新填写；非 Windows 环境 DPAPI 不可用时退化为明文保存（带 `_plain: true` 标记）。
+  因此**换机部署时请让对方自行填写，不要拷贝 `secrets.bin`**。
 - `config/` 目录必须可写，请把 exe 放在有写权限的位置（不要放 `C:\Program Files\`）。
 - 验证产物：`GenBoardConfig.exe --selftest` 会离屏加载配置、构造窗口并打印结果。
 - 打包配置在 `packaging/genboardconfig.spec`（已排除未使用的 Qt 模块，体积约

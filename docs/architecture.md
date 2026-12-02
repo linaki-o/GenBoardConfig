@@ -356,7 +356,7 @@ GenBoardConfig/
 | ADR-06 | 写回后自动语义复检 | 防止"改完引入新问题"，形成闭环 | 不复检：实现简单但失去自证能力 |
 | ADR-07 | GUI 用 PySide6 | Excel/LLM/文本处理生态一致，打包为单 exe 简单 | C# WPF：原生观感好但 AI 生态割裂、双栈维护 |
 | ADR-08 | Provider 抽象 + YAML 外置配置 | 国产化/多网关切换零改码 | 硬编码某家 API：初期快但受限 |
-| ADR-09 | 密钥走 DPAPI / Credential Manager | 明文不落盘，符合安全基线 | 明文配置文件：部署简单但不可接受 |
+| ADR-09 | 密钥走 DPAPI / Credential Manager | 明文不落盘，符合安全基线；代价是密钥与「本机 + 当前 Windows 账号」绑定，换机/换用户需重填 | 明文配置文件：部署简单但不可接受 |
 | ADR-10 | `.c` 解析用轻量词法而非完整 C 前端 | 无需 GCC 环境，跨机可用，容错好 | pycparser/Clang：更精确但依赖工具链、宏难处理 |
 
 ---

@@ -326,6 +326,11 @@ retries = 5</code></pre>
     <li>本机的 <code>settings.local.yaml</code>、<code>secrets.bin</code>（含 API Key）<b>不会被复制</b>，打包版首次运行请在「设置」页重新填后端地址、模型与密钥。</li>
     <li><code>config\</code> 目录必须可写，请把 exe 放在有写权限的位置（不要放 <code>C:\Program Files\</code>）。</li>
     <li>验证产物：<code>GenBoardConfig.exe --selftest</code> 会离屏加载配置并构造窗口，逐项打印结果。</li>
+    <li><b>用户填写的 API Key 存在 exe 同级的 <code>config\secrets.bin</code></b>（Windows DPAPI 加密），
+        与 exe 绑定在「本机 + 当前 Windows 登录账号」上：<b>换用户 / 换机器 / 重装系统后解不开，须重新填写</b>。
+        换机部署时请让对方在新机器上自行填写，不要拷贝 <code>secrets.bin</code>。</li>
+    <li><code>config\settings.local.yaml</code> 与 <code>config\secrets.bin</code> 都<b>不要随包分发</b>：
+        前者可能残留明文键，后者虽是密文但只对原机器原账号可解。</li>
   </ul>
 
   <h4>目录结构速查</h4>
@@ -336,7 +341,7 @@ GenBoardConfig/
 ├─ config/
 │   ├─ settings.yaml            <span class="c">← 模型 / 批量 / 阈值 / 项目系列</span>
 │   ├─ settings.local.yaml      <span class="c">← 设置页保存（自动 gitignore）</span>
-│   ├─ secrets.bin              <span class="c">← API Key（Windows DPAPI 加密）</span>
+│   ├─ secrets.bin              <span class="c">← API Key（DPAPI 加密，仅本机当前账号可解）</span>
 │   ├─ column_mapping.yaml / aliases.yaml
 │   └─ profiles/
 │       ├─ ntk.yaml             <span class="c">NTK 档案：端口位表口径</span>
@@ -1108,13 +1113,25 @@ GenBoardConfig/
     <tbody>
       <tr><td>后端</td><td><b>离线 Mock</b>（默认，无需密钥，用于演示与回归）/ <b>OpenAI 兼容</b>（OpenAI、DeepSeek、通义、自建网关）/ <b>Anthropic</b>（预留）</td></tr>
       <tr><td>Base URL / 模型</td><td>例如 <code>https://api.openai.com/v1</code> + <code>gpt-4o-mini</code></td></tr>
-      <tr><td>API Key</td><td>输入后经 <b>Windows DPAPI</b> 加密保存到 <code>config/secrets.bin</code>，优先级高于 YAML 里的 <code>llm.api_key</code></td></tr>
+      <tr><td>API Key</td><td>输入后经 <b>Windows DPAPI</b> 加密保存到 <code>config/secrets.bin</code>，优先级高于 YAML 里的 <code>llm.api_key</code>；<b>DPAPI 按当前 Windows 登录账号加密，换用户 / 换机器 / 重装系统后无法解密，须重新填写</b></td></tr>
       <tr><td>测试连接</td><td>用当前参数发一次最小请求，<b>立刻暴露</b>地址/鉴权/模型名问题</td></tr>
       <tr><td>每批条数 / 重试次数</td><td>默认 20 / 3；批量越大吞吐越高但单次失败影响面越大</td></tr>
       <tr><td>请求端 JSON Schema</td><td>勾选后由服务端约束模型输出格式，提升结构化解析成功率</td></tr>
       <tr><td>模型采纳阈值</td><td>默认 <b>70%</b>；模型置信度低于该值 → 保持「歧义」，<b>不生成修改</b></td></tr>
     </tbody>
   </table>
+
+  <div class="note warn">
+    <b>密钥换个账号或换台机器就用不了了</b>
+    API Key 存在 <code>config/secrets.bin</code>，用 <b>Windows DPAPI（当前用户范围）</b>加密：
+    加密数据与「本机 + 当前 Windows 登录账号」绑定，
+    <b>换用户登录、换一台机器、重装系统后都无法解密</b>，工具会读不到密钥并报鉴权失败，
+    需要在「设置」页重新填写并保存。
+    <br>若目标机器不是 Windows，DPAPI 不可用，会退化为<b>明文</b>保存（带 <code>_plain: true</code> 标记），
+    请自行确认该目录的访问权限。
+    <br>密钥文件可随配置目录一起拷贝，但<b>拷到别的机器/账号上就是一份解不开的密文</b>；
+    换机时请直接在新机器上重新填写。
+  </div>
 
   <h3>7.3 核对策略</h3>
   <table class="tight">
