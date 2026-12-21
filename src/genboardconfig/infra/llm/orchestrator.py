@@ -639,7 +639,9 @@ class LLMOrchestrator:
 
     def _system_prompt(self, name: str) -> str:
         template = self.prompt_repo.get(name)
-        body = template.text or "（提示词模板缺失，请检查 config/prompts）"
+        body = (template.text if template is not None else "") or (
+            "（提示词模板缺失，请检查 config/prompts）"
+        )
         return f"{body}\n\n[prompt_version: {PROMPT_VERSION} | template: {name}]"
 
     def _absorb(self, response) -> None:

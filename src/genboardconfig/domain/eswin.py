@@ -149,6 +149,11 @@ class EswinEngine:
     def _build(self, req: GPIORequirement) -> MatchResult:
         if self._is_nc(req):
             self._matched[req.id] = "nc"
+            # 若该 NC 行能确定性定位到某个 Code 区块，仅标记为已认领，
+            # 防止该区块在 llm_items() 中被误送给 match_pins 与其它行硬配。
+            entry, method, _note = self._locate(req)
+            if entry is not None and method == "exact":
+                self._claimed_entry_ids.add(entry.id)
             return self._nc_skip(req)
         entry, method, note = self._locate(req)
         self._matched[req.id] = method

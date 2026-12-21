@@ -162,6 +162,18 @@ def test_provider_reports_finish_reason(monkeypatch):
     assert response.parsed == {"results": []}
 
 
+def test_system_prompt_handles_missing_template():
+    from types import SimpleNamespace
+
+    from genboardconfig.infra.llm.orchestrator import LLMOrchestrator
+    from genboardconfig.infra.llm.provider.mock import MockProvider
+
+    orch = LLMOrchestrator(MockProvider(), SimpleNamespace(get=lambda _name: None))
+    prompt = orch._system_prompt("non_existent_template_xyz")
+    assert "提示词模板缺失" in prompt
+    assert "non_existent_template_xyz" in prompt
+
+
 def test_provider_reports_timeout_clearly(monkeypatch):
     """推理模型生成慢撞上超时上限时，错误信息要说明是超时而不是泛化异常。"""
 

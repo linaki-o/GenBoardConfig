@@ -479,6 +479,8 @@ def test_hsi_nc_row_passes_with_nc_skip_label():
     assert all(r.matched_entry_ids == [] for r in results)
     assert all(r.missing_source == "" for r in results)
     assert engine.warnings == []
+    # NC 行确定性命中的 Code 区块不得再进入 llm_items() 误送 match_pins
+    assert engine.llm_items() == []
 
     result = CheckResult(
         requirements=requirements,

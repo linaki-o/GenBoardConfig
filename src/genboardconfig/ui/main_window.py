@@ -2,30 +2,24 @@
 
 from __future__ import annotations
 
-import html
 from pathlib import Path
 
-from PySide6.QtCore import QSortFilterProxyModel, Qt, QTimer, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QApplication,
-    QComboBox,
     QDockWidget,
     QFileDialog,
     QFormLayout,
-    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QLineEdit,
     QMainWindow,
     QMessageBox,
-    QPushButton,
     QProgressBar,
+    QPushButton,
     QSplitter,
     QTableView,
-    QTabWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -41,25 +35,18 @@ from ..app.service_factory import (
     build_schema_resolver,
     detect_series,
     ic_type_label,
-    ic_type_options,
     ic_type_rule,
     profile_for_series,
     series_notice,
 )
 from ..domain.excel_schema import ExcelSchema, SchemaResolution, series_contract
-from ..domain.models import (
-    STATUS_LABELS,
-    ChangeType,
-    CheckStatus,
-    MatchResult,
-    Source,
-)
+from ..domain.models import ChangeType, CheckStatus, MatchResult, Source
 from ..infra.settings import Settings, load_settings
-from .models import ResultTableModel, entries_model, excel_model
-from .compare_view import CompareView
-from .delegates import RowBorderDelegate
-from .widgets import DiffView, SidePanel, StatCards
+from .models import entries_model, excel_model
+from .result_filter import ResultFilterProxy, _DetailRow, build_detail_html
 from .schema_dialog import ExcelSchemaDialog
+from .widgets import SidePanel, StatCards
+from .window_builders import build_center, build_left_dock, build_right_dock, build_topbar
 from .workers import Worker
 
 EXCEL_FILTER = "Excel 文件 (*.xlsx *.xlsm);;所有文件 (*.*)"
@@ -67,58 +54,6 @@ C_FILTER = "板级配置文件 (*.c *.h *.xml);;C 源文件 (*.c *.h);;XML 文�
 
 # 黄金比例 φ ≈ 1.618，中部主表与右侧「条目详情」按此比例分配宽度
 GOLDEN_RATIO = (1 + 5**0.5) / 2
-
-
-class _DetailRow:
-    """详情面板所需的最小行结构。"""
-
-    __slots__ = ("result", "req")
-
-    def __init__(self, result, req):
-        self.result = result
-        self.req = req
-
-
-class ResultFilterProxy(QSortFilterProxyModel):
-    """按状态 + 关键字过滤核对结果。"""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.status = ""
-        self.keyword = ""
-
-    def set_filters(self, status: str = "", keyword: str = "") -> None:
-        self.status = status
-        self.keyword = keyword.strip().lower()
-        self.invalidateFilter()
-
-    def filterAcceptsRow(self, source_row: int, source_parent) -> bool:  # noqa: N802
-        model = self.sourceModel()
-        if model is None:
-            return True
-        row = model.rows()[source_row]
-        result: MatchResult = row.result
-        if self.status and result.status.value != self.status:
-            return False
-        if self.keyword:
-            haystack = " ".join(
-                str(x)
-                for x in [
-                    result.expected_value,
-                    result.current_value,
-                    result.notes,
-                    result.symbol,
-                    " ".join(result.signals),
-                    row.req.pin_name_raw if row.req else "",
-                    row.req.net_name if row.req else "",
-                    row.req.function_name if row.req else "",
-                    row.req.config_key if row.req else "",
-                    row.req.sheet if row.req else "",
-                ]
-            ).lower()
-            if self.keyword not in haystack:
-                return False
-        return True
 
 
 class MainWindow(QMainWindow):
@@ -172,243 +107,16 @@ class MainWindow(QMainWindow):
         self._build_statusbar()
 
     def _build_topbar(self) -> QWidget:
-        bar = QFrame()
-        bar.setObjectName("topbar")
-        outer = QVBoxLayout(bar)
-        outer.setContentsMargins(12, 8, 12, 8)
-        outer.setSpacing(6)
-
-        files = QHBoxLayout()
-        files.setSpacing(8)
-        files.addWidget(QLabel("GPIO 表"))
-        self.excel_edit = QLineEdit()
-        self.excel_edit.setPlaceholderText("选择 Excel GPIO 分配表 (*.xlsx)")
-        self.excel_edit.setReadOnly(True)
-        files.addWidget(self.excel_edit, 1)
-        self.btn_excel = QPushButton("浏览…")
-        self.btn_excel.clicked.connect(self._pick_excel)
-        files.addWidget(self.btn_excel)
-
-        files.addSpacing(8)
-        files.addWidget(QLabel("板级配置"))
-        self.c_edit = QLineEdit()
-        self.c_edit.setPlaceholderText("选择板级 C 配置文件 (*.c)")
-        self.c_edit.setReadOnly(True)
-        files.addWidget(self.c_edit, 1)
-        self.btn_c = QPushButton("浏览…")
-        self.btn_c.clicked.connect(self._pick_c)
-        files.addWidget(self.btn_c)
-        outer.addLayout(files)
-
-        actions = QHBoxLayout()
-        actions.setSpacing(8)
-        actions.addWidget(QLabel("IC 类型"))
-        self.ic_combo = QComboBox()
-        self.ic_combo.setToolTip("选择 IC 类型以套用对应的解析与判定规则；「自动检测」按板级配置文件特征判断")
-        self.ic_combo.addItem("自动检测", "auto")
-        for key, label in ic_type_options():
-            self.ic_combo.addItem(label, key)
-            self.ic_combo.setItemData(
-                self.ic_combo.count() - 1, ic_type_rule(key), Qt.ToolTipRole
-            )
-        self.ic_combo.addItem("通用模式", "generic")
-        self.ic_combo.currentIndexChanged.connect(self._on_ic_type_changed)
-        actions.addWidget(self.ic_combo)
-
-        self.ic_hint = QLabel("")
-        actions.addWidget(self.ic_hint, 1)
-
-        self.btn_check = QPushButton("开始核对")
-        self.btn_check.setObjectName("primaryBtn")
-        self.btn_check.clicked.connect(self._start_check)
-        actions.addWidget(self.btn_check)
-        self.btn_stop = QPushButton("停止")
-        self.btn_stop.clicked.connect(self._stop)
-        actions.addWidget(self.btn_stop)
-
-        self.btn_apply = QPushButton("应用修改")
-        self.btn_apply.setObjectName("dangerBtn")
-        self.btn_apply.clicked.connect(self._apply_changes)
-        actions.addWidget(self.btn_apply)
-
-        self.btn_report = QPushButton("导出报告")
-        self.btn_report.clicked.connect(self._export_report)
-        actions.addWidget(self.btn_report)
-        outer.addLayout(actions)
-        return bar
+        return build_topbar(self)
 
     def _build_center(self) -> QWidget:
-        self.tabs = QTabWidget()
-
-        # —— 核对明细 ——
-        page = QWidget()
-        v = QVBoxLayout(page)
-        v.setContentsMargins(6, 6, 6, 6)
-        bar = QHBoxLayout()
-        bar.addWidget(QLabel("状态"))
-        self.status_combo = QComboBox()
-        self.status_combo.addItem("全部", "")
-        for value, label in STATUS_LABELS.items():
-            self.status_combo.addItem(label, value)
-        self.status_combo.currentIndexChanged.connect(self._apply_filters)
-        bar.addWidget(self.status_combo)
-
-        bar.addWidget(QLabel("搜索"))
-        self.search_edit = QLineEdit()
-        self.search_edit.setPlaceholderText("管脚 / 功能 / 配置项 / 期望值 …")
-        self.search_edit.setClearButtonEnabled(True)
-        self.search_edit.textChanged.connect(self._apply_filters)
-        bar.addWidget(self.search_edit, 2)
-        v.addLayout(bar)
-
-        self.result_model = ResultTableModel(self)
-        self.proxy = ResultFilterProxy(self)
-        self.proxy.setSourceModel(self.result_model)
-        self.table = QTableView()
-        self.table.setModel(self.proxy)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
-        self.table.setAlternatingRowColors(True)
-        # 选中行用加重边框标示，不用底色覆盖状态列的红/绿配色
-        self.table.setItemDelegate(RowBorderDelegate(self.table))
-        self.table.verticalHeader().setVisible(False)
-        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
-        self.table.customContextMenuRequested.connect(self._table_menu)
-        self.table.selectionModel().selectionChanged.connect(self._on_selection)
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.Interactive)
-        header.setSectionResizeMode(0, QHeaderView.ResizeToContents)
-        header.setSectionResizeMode(12, QHeaderView.Stretch)
-        for col, width in {
-            1: 70, 2: 48, 3: 110, 4: 56, 5: 90,
-            6: 200, 7: 90, 8: 110, 9: 64, 10: 56, 11: 70,
-        }.items():
-            self.table.setColumnWidth(col, width)
-        v.addWidget(self.table, 1)
-        self.tabs.addTab(page, "核对明细")
-
-        # —— 差异预览 ——
-        diff_page = QWidget()
-        dv = QVBoxLayout(diff_page)
-        dv.setContentsMargins(6, 6, 6, 6)
-        bar2 = QHBoxLayout()
-        bar2.addWidget(QLabel("应用前请人工确认每一条变更；写回后会自动执行结构与语义复检。"))
-        bar2.addStretch(1)
-        self.btn_copy_diff = QPushButton("复制 Diff")
-        self.btn_copy_diff.clicked.connect(self._copy_diff)
-        bar2.addWidget(self.btn_copy_diff)
-        self.btn_export_patch = QPushButton("导出 patch")
-        self.btn_export_patch.clicked.connect(self._export_patch)
-        bar2.addWidget(self.btn_export_patch)
-        self.btn_export_modified = QPushButton("仅导出修改后文件")
-        self.btn_export_modified.setToolTip("生成修改后的新文件，不覆盖原板级配置文件")
-        self.btn_export_modified.clicked.connect(self._export_modified_file)
-        bar2.addWidget(self.btn_export_modified)
-        self.btn_restore_backup = QPushButton("恢复上次备份")
-        self.btn_restore_backup.setToolTip("将原配置文件回滚至最近一次写回前的备份")
-        self.btn_restore_backup.setEnabled(False)
-        self.btn_restore_backup.clicked.connect(self._restore_last_backup)
-        bar2.addWidget(self.btn_restore_backup)
-        dv.addLayout(bar2)
-        self.diff_view = DiffView()
-        dv.addWidget(self.diff_view, 1)
-        self.tabs.addTab(diff_page, "差异预览")
-
-        # —— Excel 数据 ↔ C 条目 并排对比 ——
-        self.compare_view = CompareView()
-        self.compare_view.row_selected.connect(self._on_compare_row)
-        self.tabs.addTab(self.compare_view, "并排对比")
-        self.tabs.currentChanged.connect(self._on_tab_changed)
-
-        # —— 日志 ——
-        self.log_view = QTextEdit()
-        self.log_view.setReadOnly(True)
-        self.log_view.setStyleSheet(
-            "QTextEdit{font-family:Consolas,monospace;font-size:12px;background:#0f172a;color:#cbd5e1;border:none;}"
-        )
-        self.tabs.addTab(self.log_view, "运行日志")
-        return self.tabs
+        return build_center(self)
 
     def _build_left_dock(self) -> None:
-        dock = QDockWidget("核对概览", self)
-        dock.setObjectName("leftDock")
-        dock.setAllowedAreas(Qt.LeftDockWidgetArea | Qt.RightDockWidgetArea)
-        widget = QWidget()
-        layout = QVBoxLayout(widget)
-        layout.setContentsMargins(10, 10, 10, 10)
-
-        self.stat_cards = StatCards()
-        self.stat_cards.status_clicked.connect(self._filter_by_status)
-        layout.addWidget(self.stat_cards)
-
-        form = QFormLayout()
-        self.lbl_total = QLabel("0")
-        self.lbl_excel = QLabel("0")
-        self.lbl_entries = QLabel("0")
-        self.lbl_llm = QLabel("0")
-        self.lbl_hash = QLabel("-")
-        self.lbl_hash.setWordWrap(True)
-        self.lbl_hash.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.lbl_profile = QLabel("通用模式")
-        self.lbl_profile.setWordWrap(True)
-        self.lbl_filter = QLabel("-")
-        self.lbl_filter.setWordWrap(True)
-        form.addRow("总条目", self.lbl_total)
-        form.addRow("Excel 行数", self.lbl_excel)
-        form.addRow("C 条目数", self.lbl_entries)
-        form.addRow("模型调用", self.lbl_llm)
-        form.addRow("核对档案", self.lbl_profile)
-        form.addRow("行过滤", self.lbl_filter)
-        form.addRow("文件指纹", self.lbl_hash)
-        layout.addLayout(form)
-
-        layout.addWidget(QLabel("提示 / 警告"))
-        self.warn_view = QTextEdit()
-        self.warn_view.setReadOnly(True)
-        self.warn_view.setMaximumHeight(160)
-        self.warn_view.setStyleSheet(
-            "QTextEdit{font-size:11px;background:#fffbeb;border:1px solid #fcd34d;"
-            "border-radius:6px;color:#78350f;}"
-        )
-        layout.addWidget(self.warn_view)
-        layout.addStretch(1)
-
-        dock.setWidget(widget)
-        self.addDockWidget(Qt.LeftDockWidgetArea, dock)
-        self.left_dock = dock
-        # 默认折叠：主表与详情是主工作区，概览按需从「视图」菜单展开
-        dock.setVisible(False)
+        build_left_dock(self)
 
     def _build_right_dock(self) -> None:
-        dock = QDockWidget("条目详情", self)
-        dock.setObjectName("rightDock")
-        widget = QWidget()
-        layout = QVBoxLayout(widget)
-        layout.setContentsMargins(10, 10, 10, 10)
-
-        self.detail = SidePanel()
-        layout.addWidget(self.detail, 1)
-
-        layout.addWidget(QLabel("人工改判（优先于模型结论）"))
-        row = QHBoxLayout()
-        for status, label in [
-            (CheckStatus.MATCH, "一致"),
-            (CheckStatus.MISMATCH, "不一致"),
-            (CheckStatus.AMBIGUOUS, "歧义"),
-            (CheckStatus.NOT_APPLICABLE, "不适用"),
-        ]:
-            btn = QPushButton(label)
-            btn.clicked.connect(lambda _=False, s=status: self._override_status(s))
-            row.addWidget(btn)
-        layout.addLayout(row)
-
-        self.override_note = QTextEdit()
-        self.override_note.setPlaceholderText("人工备注（可选）")
-        self.override_note.setMaximumHeight(70)
-        layout.addWidget(self.override_note)
-        dock.setWidget(widget)
-        self.addDockWidget(Qt.RightDockWidgetArea, dock)
-        self.right_dock = dock
+        build_right_dock(self)
 
     def _build_statusbar(self) -> None:
         self.status_label = QLabel("就绪")
@@ -970,69 +678,7 @@ class MainWindow(QMainWindow):
                 self.table.setColumnWidth(col, width)
 
     def _show_detail(self, row) -> None:
-        res: MatchResult = row.result
-        req = row.req
-        lines = []
-        if req is not None:
-            lines.append(
-                f"<b>Excel</b> {req.sheet} 第 {req.row_no} 行<br>"
-                f"网络名：{self.detail.mono(req.net_name or req.config_key or '-')}<br>"
-                f"引脚：{self.detail.mono(req.pin_name_raw or '-')}<br>"
-                f"宏组：{self.detail.mono(res.symbol or '-')}<br>"
-            )
-        lines.append(
-            f"状态：<b>{STATUS_LABELS.get(res.status.value, res.status.value)}</b>"
-            f"（来源：{res.source.value}，置信度 {res.confidence:.2f}）<br>"
-        )
-        if res.notes:
-            lines.append(f"说明：{html.escape(res.notes)}<br>")
-        if res.attribute_results:
-            lines.append("<br><b>逐属性核对</b><table width='100%' cellspacing='0' cellpadding='2'>")
-            lines.append(
-                "<tr style='background:#e2e8f0'><th>属性</th><th>期望</th>"
-                "<th>实际</th><th>结论</th><th>来源</th></tr>"
-            )
-            source_label = {"llm": "模型", "human": "人工", "deterministic": "规则"}
-            for attr in res.attribute_results:
-                color = {
-                    "mismatch": "#dc2626",
-                    "ambiguous": "#ca8a04",
-                    "missing": "#ea580c",
-                    "match": "#16a34a",
-                }.get(attr.status.value, "#0f172a")
-                extra = ""
-                if attr.llm_confidence:
-                    extra = (
-                        f"<div style='color:#7c3aed;font-size:11px'>"
-                        f"模型判定：{'等效' if attr.llm_equivalent else '不等效'}"
-                        f"（置信度 {attr.llm_confidence:.2f}）"
-                        f"{('　' + html.escape(attr.llm_reason)) if attr.llm_reason else ''}</div>"
-                    )
-                note = (
-                    f"<div style='color:#64748b;font-size:11px'>{html.escape(attr.notes)}</div>"
-                    if attr.notes
-                    else ""
-                )
-                lines.append(
-                    f"<tr><td>{html.escape(attr.label)}</td><td>{self.detail.mono(attr.expected or '-')}</td>"
-                    f"<td>{self.detail.mono(attr.actual or '-')}</td>"
-                    f"<td style='color:{color}'>{html.escape(STATUS_LABELS.get(attr.status.value, attr.status.value))}</td>"
-                    f"<td>{html.escape(source_label.get(attr.source.value, attr.source.value))}</td></tr>"
-                    f"<tr><td colspan='5'>{extra}{note}</td></tr>"
-                )
-            lines.append("</table>")
-        elif res.evidence:
-            lines.append("<b>依据</b><br>")
-            for e in res.evidence:
-                lines.append(
-                    f"<div class='snippet'>L{e.line} {html.escape(e.snippet)}</div>"
-                )
-        change = res.proposed_change
-        if change.type.value != "none":
-            lines.append(
-                f"<br><b>建议修改</b> [{html.escape(change.type.value)}] {html.escape(change.reason)}"
-            )
-        self.detail.show_result("".join(lines))
+        self.detail.show_result(build_detail_html(row, self.detail.mono))
 
     def _table_menu(self, pos) -> None:
         from PySide6.QtWidgets import QMenu
