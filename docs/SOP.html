@@ -662,6 +662,27 @@ GenBoardConfig/
       <b>可选：先设置行过滤</b>
       若目标表未填写 <code>GPIO TYPE</code> 列，可在「设置 → 行过滤」把<b>过滤列</b>改为 <code>chip_section</code>、<b>取值</b>填 <code>OUTPUT, INPUT</code>。工具也内置了<b>自动回退</b>：主列无匹配行时自动改用备用列，并在左下角标注「（回退）」。
     </div>
+
+    <h4>表结构是怎么定的（表结构映射对话框）</h4>
+    <p>Excel 的「哪一列对应哪个含义」由表结构解析器决定，<b>四级优先</b>，命中即止：</p>
+    <table class="tight">
+      <thead><tr><th style="width:90px">层级</th><th style="width:210px">来源</th><th>何时用</th></tr></thead>
+      <tbody>
+        <tr><td><b>T1</b></td><td>手工指定</td><td>「表结构映射」对话框里配过的映射，优先级最高</td></tr>
+        <tr><td><b>T2</b></td><td><b>档案内置规则</b></td><td>表头与档案里的列别名对得上时 —— <b>标准版式走这里，不用调大模型</b>。NTK / RTK / HIVIEW 各自内置了对应口径</td></tr>
+        <tr><td><b>T2b</b></td><td>已保存模板</td><td>非标准版式：<code>config/excel_templates/</code> 里按指纹匹配的模板。<b>前提</b>：模板映射出的字段名要覆盖该系列的属性字段，否则会被弃用</td></tr>
+        <tr><td><b>T3/T4</b></td><td>规则初猜 + 大模型</td><td>以上都不命中时，由大模型按该系列的语义契约推断，并弹出确认框让你核对</td></tr>
+      </tbody>
+    </table>
+    <div class="note tip">
+      <b>各系列的默认映射</b>
+      <ul>
+        <li><b>NTK</b>：端口位表口径（<code>PORT_X_DEFAULT_OUT/DIR/PP</code>）</li>
+        <li><b>RTK</b>：引脚复用表口径（<code>// Function :</code> + <code>#define _PIN_&lt;PAD&gt; (_PIN_&lt;PAD&gt;_&lt;FUNC&gt;)</code>）</li>
+        <li><b>HIVIEW</b>：XML 口径 —— <code>PinIndex@Value</code>↔「PIN #」、<code>Function@Name</code>↔「Schematic Function」、<code>Pull</code>↔「Output PIN 设定类型」、<code>DriverCap</code>↔「Driver Cap」、<code>Direction</code>↔「GPIO TYPE」、<code>DefaultLevel</code>↔「HW Initial」</li>
+      </ul>
+      详细规则见 <code>docs/comparison_rules.md</code> / <code>docs/comparison_rules_rtk.md</code> / <code>docs/comparison_rules_hiview.md</code>。
+    </div>
   </div>
 
   <div class="step" id="s3-2">
@@ -1137,6 +1158,14 @@ GenBoardConfig/
   <div class="note warn">
     <b>HIVIEW 暂不支持自动写回</b>
     本系列只做<b>核对与报告</b>，不提供 XML 写回：差异需人工在 XML 中改完后重新核对。档案默认对 XML 未定义的引脚<b>不纳入核对</b>（<code>missing_action: skip</code>），需要按「缺失」报出时把档案改成 <code>report</code>。
+  </div>
+
+  <div class="note tip">
+    <b>默认表结构映射（无需大模型）</b>
+    上面的对应关系已内置在档案里：标准版式的表<b>直接命中内置规则</b>，表结构来源显示 <code>builtin</code>，不需要大模型推断、也不需要人工确认。规则位置：<code>config/profiles/hiview.yaml</code> 的 <code>excel.columns</code>（列 → 字段）与 <code>domain/excel_schema.py</code> 的 HIVIEW 语义契约（字段含义与合法取值）。
+    <br><br>
+    版式不同的表仍可走「表结构映射」对话框手工指定、或由大模型推断（已保存的模板优先级最高），<b>可扩展性不受影响</b>。
+    若某列没映射上，该行会标为<b>未解析</b>并说明缺哪一列 —— 不会因为「其余属性恰好一致」就误判成「一致」。
   </div>
 </section>
 

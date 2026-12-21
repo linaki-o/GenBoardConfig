@@ -61,7 +61,7 @@ L0 行筛选（G 列非空 → 58 行）→ L1 电气属性（`GPI`/`GPO_PP`/`GP
 
 剩余的「未定义」行全部是评审结论里列明「不在本文件核对」的项：`XI`/`XO`（晶振专用功能域）、`RESETB`/`REXT`（其它配置域）、`CLK (SPI)` 等 SPI 专用功能域、`AJ19_FUNCTION` 等 Excel 模板占位符。
 
-完整规则见 **[docs/comparison_rules.md](docs/comparison_rules.md)** 与 **[docs/comparison_rules_rtk.md](docs/comparison_rules_rtk.md)**。
+完整规则见 **[docs/comparison_rules.md](docs/comparison_rules.md)**、**[docs/comparison_rules_rtk.md](docs/comparison_rules_rtk.md)** 与 **[docs/comparison_rules_hiview.md](docs/comparison_rules_hiview.md)**。
 
 ### 1.3 HIVIEW 系列（XML 引脚配置）
 
@@ -80,16 +80,18 @@ L0 行筛选（G 列非空 → 58 行）→ L1 电气属性（`GPI`/`GPO_PP`/`GP
 </Chip>
 ```
 
-对应关系与枚举语义：
+对应关系与枚举语义（**已内置为默认表结构映射**）：标准版式的表**直接命中内置规则，不需要大模型推断、也不需要人工确认**（表结构来源显示 `builtin`）。规则写在 `config/profiles/hiview.yaml` 的 `excel.columns`（列 → 字段）与 `domain/excel_schema.py` 的 HIVIEW 语义契约（字段含义与合法取值）里：
 
-| XML 标签 | Excel 列 | 枚举 → 取值 |
-|---|---|---|
-| `PinIndex@Value` | **A 列**「PIN #」 | 对应键（按引脚号配对） |
-| `Function@Name` | **G 列**「Schematic Function」 | 原理图功能名 |
-| `Pull@Value` | **H 列**「Output PIN 设定类型」 | 0=Pull Up、1=Pull Down、2=No Pull、3=Pull Up&Down、4=Not Required |
-| `DriverCap@Value` | **I 列**「Driver Cap(驱动能力)」 | 0=4mA、1=8mA、2=12mA、3=16mA |
-| `Direction@Value` | **J 列**「GPIO  TYPE(输入输出类别)」 | 0=Input、1=Output、2/3=NA |
-| `DefaultLevel@Value` | **K 列**「HW Initial」 | 0=Low、1=High、2/3=NA |
+| XML 标签 | Excel 列 | 档案字段 | 枚举 → 取值 |
+|---|---|---|---|
+| `PinIndex@Value` | **A 列**「PIN #」 | `pin_index` | — （对应键，按引脚号配对） |
+| `Function@Name` | **G 列**「Schematic Function」 | `net_name` | — （原理图功能名） |
+| `Pull@Value` | **H 列**「Output PIN 设定类型」 | `pull` | 0=Pull Up、1=Pull Down、2=No Pull、3=Pull Up&Down、4=Not Required |
+| `DriverCap@Value` | **I 列**「Driver Cap(驱动能力)」 | `driver_cap` | 0=4mA、1=8mA、2=12mA、3=16mA |
+| `Direction@Value` | **J 列**「GPIO  TYPE(输入输出类别)」 | `direction` | 0=Input、1=Output、2/3=NA |
+| `DefaultLevel@Value` | **K 列**「HW Initial」 | `default_level` | 0=Low、1=High、2/3=NA |
+
+> **可扩展性不受影响**：版式不同的表仍可走「表结构映射」对话框手工指定、或由大模型推断（`config/excel_templates/` 的模板优先级最高）；只是标准版式不再需要这些步骤。若某列没映射上，该行会标为**未解析**并说明缺哪一列 —— 不会因为「其余属性恰好一致」就误判成「一致」。
 
 - 取值比较**忽略大小写差异**（Excel「OutPut」与 XML「Output」判为一致）。
 - 两侧都是「不适用」（`NA` / `/`）时不参与判定。
@@ -97,7 +99,11 @@ L0 行筛选（G 列非空 → 58 行）→ L1 电气属性（`GPI`/`GPO_PP`/`GP
 - 章节标题行（合并单元格、非数字引脚号）自动跳过。
 - ⚠ **HIVIEW 目前只做核对与报告，不支持自动写回 XML** —— 差异需人工在 XML 中改完后重新核对。
 
-实测（样例 XML 覆盖 3 个引脚）：**3 一致 / 33 不适用**（其余 33 行 XML 未定义）。
+实测（样例 XML 覆盖 3 个引脚）：**3 一致 / 32 不适用**（其余 32 行 XML 未定义）。
+
+完整规则见 **[docs/comparison_rules_hiview.md](docs/comparison_rules_hiview.md)**。
+
+> Excel 第 6 行是横向合并的章节标题（`Genreal I/O`），展开合并单元格后各列取值相同，解析阶段即被排除，不进入核对结果。
 
 ### ⚠ 当前 NTK 样例的一个事实
 
@@ -320,11 +326,12 @@ python tools/build_exe.py          :: 打包 Windows exe（--onefile 打单文�
 
 | 文档 | 内容 |
 |---|---|
-| **[docs/SOP.html](docs/SOP.html)** | **带图示的使用 SOP**：环境准备、界面分区、七步操作流程、状态图例、NTK/RTK 规则差异、安全写回机制、常见问题排查 |
+| **[docs/SOP.html](docs/SOP.html)** | **带图示的使用 SOP**：环境准备、界面分区、七步操作流程、表结构解析层级、状态图例、NTK/RTK/HIVIEW 规则差异、安全写回机制、常见问题排查 |
 | [docs/requirements.md](docs/requirements.md) | 需求分析：目标、范围、功能/非功能需求、异常场景 |
 | [docs/architecture.md](docs/architecture.md) | 架构设计：分层图、流程图、LLM 集成、ADR |
 | [docs/comparison_rules.md](docs/comparison_rules.md) | **NTK 核对规则**：端口位表口径、逐属性映射、实测结论 |
-| [docs/comparison_rules_rtk.md](docs/comparison_rules_rtk.md) | **RTK 核对规则（初稿待评审）**：PINSHARE 三层判定、量化结果、8 个待确认项 |
+| [docs/comparison_rules_rtk.md](docs/comparison_rules_rtk.md) | **RTK 核对规则**：PINSHARE 三层判定、量化结果、待确认项 |
+| [docs/comparison_rules_hiview.md](docs/comparison_rules_hiview.md) | **HIVIEW 核对规则**：XML ↔ Excel 默认表结构映射、逐属性比对、实测结论、已知限制 |
 
 ---
 
