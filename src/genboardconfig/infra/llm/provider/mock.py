@@ -77,7 +77,11 @@ class MockProvider(LLMProvider):
 
         if payload.get("task") == "infer_excel_schema":
             result = self._infer_excel_schema(payload)
-        elif "columns" in payload and "requirements" not in payload:
+        elif payload.get("task") == "match_pins":
+            result = self._match_pins(payload)
+        elif ("headers" in payload and "fields" in payload) or (
+            "columns" in payload and "requirements" not in payload
+        ):
             result = self._identify_columns(payload)
         elif "items" in payload and "requirements" not in payload:
             if payload.get("items") and "excel_function" in payload["items"][0]:
@@ -139,6 +143,58 @@ class MockProvider(LLMProvider):
             "confidence": 0.6,
             "notes": "MockProvider 离线启发式初猜",
         }
+
+    def _match_pins(self, payload: dict) -> dict:
+        """引脚区块 ↔ HSI 行定位（离线启发式，仅按名称相似度）。"""
+        matches = []
+        for item in payload.get("items", []):
+            key = re.sub(r"[^A-Z0-9]", "", str(item.get("net_name", "")).upper())
+            best, best_score = "", 0.0
+            for cand in item.get("candidates", []) or []:
+                score = 0.0
+                for field in ("pin_name", "net_name"):
+                    for part in re.split(r"[/→]", str(cand.get(field) or "")):
+                        token = re.sub(r"[^A-Z0-9]", "", part.upper())
+                        if not token:
+                            continue
+                        if token == key:
+                            score = max(score, 3.0)
+                        elif (
+                            len(key) >= 3
+                            and len(token) >= 3
+                            and (key in token or token in key)
+                        ):
+                            score = max(score, 1.5)
+                if score > best_score:
+                    best, best_score = cand.get("requirement_id", ""), score
+            if best and best_score >= 3.0:
+                matches.append(
+                    {
+                        "entry_id": item.get("entry_id", ""),
+                        "requirement_id": best,
+                        "confidence": 0.75,
+                        "reason": "离线启发式：网络名与该行名称完全一致",
+                    }
+                )
+            elif best:
+                matches.append(
+                    {
+                        "entry_id": item.get("entry_id", ""),
+                        "requirement_id": best,
+                        "confidence": 0.55,
+                        "reason": "离线启发式：仅名称部分相似，置信度不足，需人工确认",
+                    }
+                )
+            else:
+                matches.append(
+                    {
+                        "entry_id": item.get("entry_id", ""),
+                        "requirement_id": "",
+                        "confidence": 0.3,
+                        "reason": "离线启发式：候选行中没有名称相关的行",
+                    }
+                )
+        return {"matches": matches}
 
     def _review_functions(self, payload: dict) -> dict:
         """功能名等效关系（离线启发式）。"""

@@ -14,6 +14,8 @@ llm:
   max_retries: 3
   temperature: 0.0
   max_batch_size: 20
+  # 单次请求的输出预算：推理模型的思考 token 计入其中，给小了会在产出 JSON 前被截断
+  max_tokens: 32768
   use_structured_output: true     # 请求端 json_schema 约束输出
   # 功能名等效性判定（RTK L2）：每批条数与输出预算
   review_batch_size: 3

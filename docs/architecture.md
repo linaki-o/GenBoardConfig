@@ -153,7 +153,7 @@ sequenceDiagram
     GUI->>APP: run(session)
     APP->>XLS: parse(excel)
     XLS-->>APP: [GPIORequirement] + 列映射(待确认)
-    alt 列映射存在未识别项
+    alt 首次由规则或模型生成列映射
         APP->>ORC: identify_columns(header, sample)
         ORC->>LLM: 表头语义标注
         LLM-->>ORC: 列映射 JSON

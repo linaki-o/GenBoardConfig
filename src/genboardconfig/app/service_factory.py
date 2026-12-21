@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
 from ..infra.llm.orchestrator import LLMOrchestrator
@@ -56,48 +57,33 @@ def detect_profile(
         return None
     if c_path:
         series = detect_series(c_path)
-        for candidate in SERIES_PROFILES.get(series, ()):
-            for profile in profiles:
-                if profile.id == candidate:
-                    return profile
+        ic = IC_TYPES.get(series)
+        candidates = ic.profiles if ic is not None else (series,)
+        by_id = {p.id: p for p in profiles}
+        for candidate in candidates:
+            if candidate in by_id:
+                return by_id[candidate]
     try:
         from openpyxl import load_workbook
-
-        from ..domain.normalize import clean_text, norm_key
 
         wb = load_workbook(Path(excel_path), read_only=True, data_only=True)
         try:
             sheet_names = list(wb.sheetnames)
-            texts: set[str] = set()
-            for name in sheet_names:
-                for row in wb[name].iter_rows(values_only=True):
-                    for value in row:
-                        if value is not None:
-                            texts.add(norm_key(clean_text(value)))
         finally:
             wb.close()
     except Exception:  # noqa: BLE001
         return None
-
-    scored: list[tuple[int, int, object]] = []
     for profile in profiles:
         # XML 档案只适用于 XML 板级配置，没有板级配置时不参与候选
         if profile.c_cfg("kind") == "hiview_xml":
             continue
-        hits = sum(1 for k in profile.header_keywords if norm_key(k) in texts)
-        sheet_ok = (
-            1
-            if (profile.excel_sheet and profile.excel_sheet.lower() in {s.lower() for s in sheet_names})
-            else 0
-        )
-        scored.append((hits, sheet_ok, profile))
-    if not scored:
-        return None
-    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    best_hits, best_sheet, best = scored[0]
-    if best_hits == 0 and best_sheet == 0:
-        return None
-    return best
+        if profile.match_sheet(profile.excel_sheet) and profile.excel_sheet in sheet_names:
+            return profile
+    for name in sheet_names:
+        for profile in profiles:
+            if profile.excel_sheet and profile.excel_sheet.lower() == name.lower():
+                return profile
+    return None
 
 
 def build_provider(settings: Settings) -> LLMProvider:
@@ -127,14 +113,58 @@ def build_orchestrator(settings: Settings) -> LLMOrchestrator:
         prompt_repo=repo,
         masker=masker,
         temperature=float(settings.get("llm.temperature", 0.0)),
+        max_tokens=int(settings.get("llm.max_tokens", 32768)),
         batch_size=int(settings.get("llm.max_batch_size", 20)),
         review_batch_size=int(settings.get("llm.review_batch_size", 3)),
         review_max_tokens=int(settings.get("llm.review_max_tokens", 8192)),
     )
 
 
-# 系列 → 档案 id（保留旧档案名作为别名）
-SERIES_PROFILES = {"ntk": ("ntk", "hsi"), "rtk": ("rtk",), "hiview": ("hiview",)}
+@dataclass(frozen=True)
+class IcType:
+    """一种 IC 类型：前端可选，决定用哪套解析与判定规则。"""
+
+    key: str
+    label: str
+    rule: str
+    profiles: tuple[str, ...] = ()
+
+
+# 顺序即前端下拉框顺序；profiles 为空表示尚未接入专用规则（暂按通用规则核对）
+IC_TYPES: dict[str, IcType] = {
+    "rtk": IcType("rtk", "RTK", "引脚复用表 PINSHARE", ("rtk",)),
+    "mtk": IcType("mtk", "MTK", "尚未接入专用规则"),
+    "ntk": IcType("ntk", "NTK", "端口位表 PORT_X_DEFAULT_OUT/DIR/PP", ("ntk", "hsi")),
+    "asl": IcType("asl", "ASL", "尚未接入专用规则"),
+    "hiview": IcType("hiview", "HiView", "XML 引脚配置", ("hiview",)),
+    "eswin": IcType("eswin", "ESWIN", "引脚功能表 PIN_CFG_<n>", ("eswin",)),
+}
+
+
+def ic_type_options() -> list[tuple[str, str]]:
+    """前端下拉框选项：[(key, 显示名)]。"""
+    return [(ic.key, ic.label) for ic in IC_TYPES.values()]
+
+
+def ic_type_label(series: str) -> str:
+    ic = IC_TYPES.get((series or "").lower())
+    return ic.label if ic is not None else ""
+
+
+def ic_type_rule(series: str) -> str:
+    ic = IC_TYPES.get((series or "").lower())
+    return ic.rule if ic is not None else ""
+
+
+def series_notice(series: str) -> str:
+    """占位 IC 类型的提醒文案；已接入专用规则（或非 IC 类型）返回空串。"""
+    ic = IC_TYPES.get((series or "").lower())
+    if ic is None or ic.profiles:
+        return ""
+    return (
+        f"{ic.label} 尚未接入专用规则，本次按通用规则（一行一配置项）核对；"
+        "如需专用规则，请提供该 IC 的 Excel 与板级配置样例。"
+    )
 
 # PINSHARE 区块特征：必须同时具备 `// Pinshare :` 注释与 `#define <宏> (<宏>_<功能>)`
 # （只用后者会误判：NTK 的 BoardCfg.h 里有 `#define AUDIO_OUT (LINE_OUT)` 这类普通宏）
@@ -145,18 +175,26 @@ RE_PINSHAARE_DEFINE = re.compile(
     re.M,
 )
 
-# HIVIEW 特征：<Chip ...> + <PinIndex Value="n"> 结构
-RE_HIVIEW_XML = re.compile(r"<\s*PinIndex\b", re.I)
+# ESWIN PINFUNC 区块特征：`#define PIN_CFG_<n>  E_PIN_CFG_<n>_<功能>` 与
+# `E_PIN_CFG_<n>_<功能> = GPIO_I|GPIO_OD|GPIO_PP|GPIO_NC|GPIO_F<n>` 枚举成员
+RE_ESWIN_DEFINE = re.compile(
+    r"^\s*#\s*define\s+PIN_CFG_\d+\s+\(?\s*E_PIN_CFG_\d+_[A-Za-z0-9_]+", re.M
+)
+RE_ESWIN_ENUM = re.compile(
+    r"^\s*E_PIN_CFG_\d+_[A-Za-z0-9_]+\s*=\s*GPIO_(?:NC|OD|PP|I|F\d+)\b", re.M
+)
 
 
 def profile_for_series(settings: Settings, series: str) -> object | None:
-    """按项目系列取档案（ntk / rtk / hiview）。"""
-    if not series or series == "auto":
+    """按 IC 类型取档案（ntk / rtk / eswin / hiview）；未接入专用规则的类型返回 None。"""
+    if not series or series in {"auto", "generic"}:
         return None
-    from ..domain.profiles import Profile
-
+    ic = IC_TYPES.get(series)
+    candidates = ic.profiles if ic is not None else (series,)
+    if not candidates:
+        return None
     profiles = {p.id: p for p in load_profiles(settings)}
-    for candidate in SERIES_PROFILES.get(series, (series,)):
+    for candidate in candidates:
         if candidate in profiles:
             return profiles[candidate]
     return None
@@ -165,9 +203,11 @@ def profile_for_series(settings: Settings, series: str) -> object | None:
 def detect_series(c_path: str | Path) -> str:
     """按板级配置文件的特征判断项目系列。
 
-    - 含 ``PORT_<X>_DEFAULT_*`` 端口位表 → NTK
     - 含 PINSHARE 引脚复用区块 → RTK
+    - 含 ``PIN_CFG_<n>`` 引脚功能区块 → ESWIN
     - 含 ``<PinIndex ...>`` 的 XML → HIVIEW
+    - 含 ``PORT_<X>_DEFAULT_*`` 端口位表 → NTK
+    - 皆无 → generic（通用模式，回退一行一配置项，符合 FR-13.3）
 
     RTK 的判定不依赖 ``_PIN_`` 前缀：Realtek 两种命名都有
     ``// Pinshare :`` 注释，且都有 ``#define <宏> (<宏>_<功能>)`` 形式。
@@ -178,18 +218,21 @@ def detect_series(c_path: str | Path) -> str:
     try:
         head = path.read_text(encoding="utf-8", errors="replace")[:400000]
     except Exception:  # noqa: BLE001
-        return "ntk"
+        return "generic"
     if RE_PINSHAARE_MARK.search(head) and RE_PINSHAARE_DEFINE.search(head):
         return "rtk"
+    if RE_ESWIN_DEFINE.search(head) and RE_ESWIN_ENUM.search(head):
+        return "eswin"
     if re.search(r"#define\s+PORT_[A-Z]_DEFAULT_", head):
         return "ntk"
-    return "ntk"
+    return "generic"
 
 
 def build_check_usecase(
     settings: Settings, profile: object | None = None
 ) -> CheckUseCase:
     from ..infra.cconfig.parser import CConfigParser
+    from ..infra.cconfig.eswin_pinfunc import EswinPinfuncParser
     from ..infra.cconfig.hiview_xml import HiviewXmlParser
     from ..infra.cconfig.rtk_pinshare import RtkPinshareParser
     from ..infra.excel.reader import ExcelParser
@@ -203,6 +246,8 @@ def build_check_usecase(
     kind = profile.c_cfg("kind") if profile is not None else None
     if kind == "pinshare":
         c_parser = RtkPinshareParser()
+    elif kind == "eswin_pinfunc":
+        c_parser = EswinPinfuncParser()
     elif kind == "hiview_xml":
         c_parser = HiviewXmlParser(profile)
     else:

@@ -76,6 +76,10 @@ def _make_engine(profile: Profile, entries):
         from ...domain.rtk import RtkEngine
 
         return RtkEngine(profile, entries)
+    if profile.c_cfg("kind") == "eswin_pinfunc":
+        from ...domain.eswin import EswinEngine
+
+        return EswinEngine(profile, entries)
     from ...domain.hsi import HsiEngine
 
     return HsiEngine(profile, entries)

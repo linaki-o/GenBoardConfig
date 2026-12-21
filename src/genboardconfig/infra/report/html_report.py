@@ -7,7 +7,7 @@ import html
 import io
 from datetime import datetime
 
-from ...domain.models import STATUS_LABELS, CheckResult, CheckStatus
+from ...domain.models import CheckResult, CheckStatus, status_label
 
 STATUS_COLORS = {
     CheckStatus.MATCH.value: ("#16a34a", "#dcfce7"),
@@ -47,9 +47,12 @@ CARD_ORDER = [
 ]
 
 
-def _badge(status: str) -> str:
-    fg, bg = STATUS_COLORS.get(status, ("#0f172a", "#e2e8f0"))
-    label = STATUS_LABELS.get(status, status)
+def _badge(
+    status: CheckStatus | str, missing_source: str = "", display_label: str = ""
+) -> str:
+    key = getattr(status, "value", status)
+    fg, bg = STATUS_COLORS.get(key, ("#0f172a", "#e2e8f0"))
+    label = status_label(status, missing_source, display_label)
     return f'<span class="badge" style="color:{fg};background:{bg}">{html.escape(label)}</span>'
 
 
@@ -132,7 +135,7 @@ def _generic_row(res, req) -> str:
         "<tr>"
         f"<td>{html.escape(req.sheet if req else '')}</td>"
         f"<td>{html.escape(str(req.row_no) if req else '')}</td>"
-        f"<td>{_badge(res.status.value)}</td>"
+        f"<td>{_badge(res.status, res.missing_source, res.display_label)}</td>"
         f"<td>{html.escape(req.pin_name_raw if req else '')}</td>"
         f"<td>{html.escape(str(req.gpio_num) if req and req.gpio_num is not None else '')}</td>"
         f"<td>{html.escape(req.function_name if req else '')}</td>"
@@ -167,7 +170,7 @@ def _profile_row(res, req) -> str:
         f"<td>{html.escape(req.net_name if req else '')}</td>"
         f"<td>{html.escape(req.pin_name_raw if req else '')}</td>"
         f"<td><code>{html.escape(res.symbol or '-')}</code></td>"
-        f"<td>{_badge(res.status.value)}</td>"
+        f"<td>{_badge(res.status, res.missing_source, res.display_label)}</td>"
         f"<td>{''.join(cells)}</td>"
         f"<td>{res.confidence:.2f}</td>"
         f"<td>{html.escape(res.notes)}</td>"
@@ -195,7 +198,7 @@ def render_csv(result: CheckResult) -> str:
                     req.net_name if req else "",
                     req.pin_name_raw if req else "",
                     res.symbol,
-                    STATUS_LABELS.get(res.status.value, res.status.value),
+                    status_label(res.status, res.missing_source, res.display_label),
                     f"{res.confidence:.2f}",
                     attrs,
                     res.notes,
@@ -216,7 +219,7 @@ def render_csv(result: CheckResult) -> str:
             [
                 req.sheet if req else "",
                 req.row_no if req else "",
-                STATUS_LABELS.get(res.status.value, res.status.value),
+                status_label(res.status, res.missing_source, res.display_label),
                 req.pin_name_raw if req else "",
                 req.gpio_num if req and req.gpio_num is not None else "",
                 req.function_name if req else "",

@@ -79,6 +79,17 @@ class LlmFunctionResponse(BaseModel):
     results: list[LlmFunctionItem] = Field(default_factory=list)
 
 
+class LlmPinMatchItem(BaseModel):
+    entry_id: str
+    requirement_id: str = ""      # 空串表示判定为「HSI 中没有对应行」
+    confidence: float = 0.0
+    reason: str = ""
+
+
+class LlmPinMatchResponse(BaseModel):
+    matches: list[LlmPinMatchItem] = Field(default_factory=list)
+
+
 class LlmExcelSchemaColumn(BaseModel):
     col_index: int
     field: str = ""
@@ -134,6 +145,33 @@ FUNCTION_JSON_SCHEMA: dict[str, Any] = {
             }
         },
         "required": ["results"],
+    },
+}
+
+
+PIN_MATCH_JSON_SCHEMA: dict[str, Any] = {
+    "name": "pin_row_matching",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "matches": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "entry_id": {"type": "string"},
+                        "requirement_id": {"type": "string"},
+                        "confidence": {"type": "number"},
+                        "reason": {"type": "string"},
+                    },
+                    "required": ["entry_id", "requirement_id", "confidence", "reason"],
+                },
+            }
+        },
+        "required": ["matches"],
     },
 }
 

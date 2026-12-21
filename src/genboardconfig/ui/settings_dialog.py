@@ -3,17 +3,20 @@
 from __future__ import annotations
 
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -21,11 +24,43 @@ from PySide6.QtWidgets import (
 
 from ..app.service_factory import (
     SECRET_KEY_NAME,
+    ic_type_options,
+    ic_type_rule,
     resolve_api_key,
     secret_store,
 )
 from ..infra.llm.provider.credential import clean_credential
 from ..infra.settings import Settings
+from .workers import Worker
+
+
+# 保留关闭对话框时仍在收尾的后台线程引用，待 finished 后自动释放，避免 QThread 析构崩溃
+_DETACHED_WORKERS: set[Worker] = set()
+
+
+def _detach_worker(worker: Worker | None) -> None:
+    if worker is None:
+        return
+    try:
+        worker.completed.disconnect()
+    except (TypeError, RuntimeError):
+        pass
+    try:
+        worker.failed.disconnect()
+    except (TypeError, RuntimeError):
+        pass
+    worker.cancel()
+    if worker.isRunning():
+        worker.setParent(None)
+        _DETACHED_WORKERS.add(worker)
+
+        def _cleanup(w: Worker = worker) -> None:
+            _DETACHED_WORKERS.discard(w)
+            w.deleteLater()
+
+        worker.finished.connect(_cleanup)
+    else:
+        worker.deleteLater()
 
 
 class SettingsDialog(QDialog):
@@ -38,28 +73,40 @@ class SettingsDialog(QDialog):
 
         root = QVBoxLayout(self)
 
+        # 内容超出屏幕时改为滚动，「保存」按钮留在滚动区外，始终可见
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(content)
+        root.addWidget(scroll, 1)
+
         proj_box = QGroupBox("项目")
         pform = QFormLayout(proj_box)
         self.series_combo = QComboBox()
         self.series_combo.addItem("自动检测（按板级配置文件特征）", "auto")
-        self.series_combo.addItem("NTK 系列（Novatek 端口位表）", "ntk")
-        self.series_combo.addItem("RTK 系列（Realtek 引脚复用表）", "rtk")
-        self.series_combo.addItem("HIVIEW 系列（XML 引脚配置）", "hiview")
+        for key, label in ic_type_options():
+            self.series_combo.addItem(f"{label}（{ic_type_rule(key)}）", key)
+        self.series_combo.addItem("通用模式（一行一配置项）", "generic")
         sidx = self.series_combo.findData(settings.get("check.series", "auto"))
         self.series_combo.setCurrentIndex(max(0, sidx))
-        pform.addRow("项目系列", self.series_combo)
+        pform.addRow("IC 类型", self.series_combo)
         pnote = QLabel(
             "NTK：核对 PORT_X_DEFAULT_OUT/DIR/PP 端口位表；"
-            "RTK：核对 #define _PIN_<PAD> (_PIN_<PAD>_<FUNC>) 引脚复用；"
-            "HIVIEW：核对 <PinIndex> 结构的 XML 引脚配置。"
+            "RTK：核对 #define <宏> (<宏>_<功能>) 引脚复用；"
+            "ESWIN：用注释网络名定位 HSI 行，核对 PIN_CFG_<n> 生效的 GPIO 记号；"
+            "HiView：核对 <PinIndex> 结构的 XML 引脚配置；"
+            "MTK / ASL：尚未接入专用规则，暂按通用规则核对。"
         )
         pnote.setWordWrap(True)
         pnote.setStyleSheet("color:#64748b;font-size:11px;")
         pform.addRow("", pnote)
-        root.addWidget(proj_box)
+        content_layout.addWidget(proj_box)
 
         if profile is not None:
-            root.addWidget(self._build_filter_box(profile))
+            content_layout.addWidget(self._build_filter_box(profile))
 
         llm_box = QGroupBox("大模型")
         form = QFormLayout(llm_box)
@@ -73,8 +120,28 @@ class SettingsDialog(QDialog):
 
         self.base_url = QLineEdit(settings.get("llm.base_url", ""))
         form.addRow("Base URL", self.base_url)
-        self.model = QLineEdit(settings.get("llm.model", ""))
-        form.addRow("模型", self.model)
+        url_hint = QLabel(
+            "OpenCode Go：https://opencode.ai/inference/go/openai/v1"
+            "（自动附带 x-opencode-session）；按量付费：https://opencode.ai/inference/openai/v1"
+        )
+        url_hint.setWordWrap(True)
+        url_hint.setStyleSheet("color:#64748b;font-size:11px;")
+        form.addRow("", url_hint)
+        model_row = QHBoxLayout()
+        self.model = QComboBox()
+        self.model.setEditable(True)
+        self.model.setInsertPolicy(QComboBox.NoInsert)
+        self.model.setEditText(str(settings.get("llm.model", "") or ""))
+        self.model.lineEdit().setPlaceholderText("如 gpt-4o-mini / kimi-k3，可下拉选择或手填")
+        model_row.addWidget(self.model, 1)
+        self.btn_models = QPushButton("获取模型")
+        self.btn_models.clicked.connect(self._load_models)
+        model_row.addWidget(self.btn_models)
+        form.addRow("模型", model_row)
+        self.model_status = QLabel("")
+        self.model_status.setWordWrap(True)
+        self.model_status.setStyleSheet("color:#64748b;font-size:11px;")
+        form.addRow("", self.model_status)
 
         self.api_key = QLineEdit(clean_credential(secret_store(settings).get(SECRET_KEY_NAME)))
         self.api_key.setEchoMode(QLineEdit.Password)
@@ -131,7 +198,7 @@ class SettingsDialog(QDialog):
         threshold_hint = QLabel("模型结论置信度低于该值时不采纳，仍标记为需人工确认")
         threshold_hint.setStyleSheet("color:#64748b;font-size:11px;")
         form.addRow("", threshold_hint)
-        root.addWidget(llm_box)
+        content_layout.addWidget(llm_box)
 
         check_box = QGroupBox("核对策略")
         cform = QFormLayout(check_box)
@@ -143,7 +210,7 @@ class SettingsDialog(QDialog):
         self.mask = QCheckBox("送往云端前脱敏敏感信息")
         self.mask.setChecked(bool(settings.get("privacy.mask_sensitive", True)))
         cform.addRow("", self.mask)
-        root.addWidget(check_box)
+        content_layout.addWidget(check_box)
 
         note = QLabel(
             "提示：API Key 通过 Windows DPAPI 加密后保存在 config/secrets.bin，"
@@ -151,12 +218,57 @@ class SettingsDialog(QDialog):
         )
         note.setWordWrap(True)
         note.setStyleSheet("color:#64748b;font-size:11px;")
-        root.addWidget(note)
+        content_layout.addWidget(note)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._save)
         buttons.rejected.connect(self.reject)
         root.addWidget(buttons)
+
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is not None:
+            self.setMaximumHeight(int(screen.availableGeometry().height() * 0.9))
+        # 屏幕放得下就整屏展开，放不下才滚动
+        wanted = content.sizeHint().height() + buttons.sizeHint().height() + 24
+        self.resize(self.minimumWidth() + 60, min(wanted, self.maximumHeight()))
+
+        # 首次显示时再拉模型列表（仅非 Mock 后端），避免仅构造对话框就发网络请求或遗留后台线程
+        self._model_worker: Worker | None = None
+        self._test_worker: Worker | None = None
+        self._initial_models_loaded = False
+        self.base_url.editingFinished.connect(self._load_models)
+        self.api_key.editingFinished.connect(self._load_models)
+        self.provider_combo.currentIndexChanged.connect(self._on_provider_changed)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        if not self._initial_models_loaded:
+            self._initial_models_loaded = True
+            if self.provider_combo.currentData() not in {"mock", "anthropic"}:
+                self._load_models()
+
+    def _on_provider_changed(self) -> None:
+        prov = self.provider_combo.currentData()
+        if prov == "anthropic":
+            self.model_status.setText("提示：Anthropic 后端尚在预留中，运行时将退回离线 Mock，请优先选 OpenAI 兼容")
+        elif prov != "mock":
+            self._load_models()
+        else:
+            self.model_status.setText("当前为离线 Mock 后端，无需拉取云端模型列表")
+
+    def _cleanup_workers(self) -> None:
+        _detach_worker(self._model_worker)
+        self._model_worker = None
+        _detach_worker(self._test_worker)
+        self._test_worker = None
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        self._cleanup_workers()
+        super().closeEvent(event)
+
+    def done(self, result: int) -> None:  # noqa: D102
+        self._cleanup_workers()
+        super().done(result)
 
     def _build_filter_box(self, profile) -> QGroupBox:
         """行过滤设置：只核对指定列取指定值的行。"""
@@ -184,36 +296,92 @@ class SettingsDialog(QDialog):
         form.addRow("", hint)
         return box
 
+    def _load_models(self) -> None:
+        """后台拉取模型列表，填充到「模型」下拉框。"""
+        from ..infra.llm.provider.openai_compatible import OpenAICompatibleProvider
+
+        if self._model_worker is not None and self._model_worker.isRunning():
+            return
+        base_url = self.base_url.text().strip()
+        if not base_url:
+            self.model_status.setText("填写 Base URL 后可自动获取模型列表")
+            return
+        key = self.api_key.text().strip() or resolve_api_key(self.settings)
+        provider = OpenAICompatibleProvider(
+            base_url=base_url,
+            api_key=key,
+            model="",
+            timeout=min(float(self.settings.get("llm.timeout_seconds", 180)), 30.0),
+            max_retries=1,
+        )
+        self.btn_models.setEnabled(False)
+        self.model_status.setText("正在获取模型列表…")
+        self._model_worker = Worker(
+            lambda _progress: provider.list_models(), parent=self
+        )
+        self._model_worker.completed.connect(self._on_models_loaded)
+        self._model_worker.failed.connect(self._on_models_failed)
+        self._model_worker.start()
+
+    def _on_models_loaded(self, result) -> None:
+        self.btn_models.setEnabled(True)
+        ids, error = result if isinstance(result, tuple) else ([], "已取消")
+        if error or not ids:
+            self.model_status.setText(f"获取失败：{error or '模型列表为空'}")
+            return
+        current = self.model.currentText().strip()
+        self.model.clear()
+        self.model.addItems(ids)
+        if current:
+            self.model.setCurrentText(current)
+        else:
+            self.model.setCurrentIndex(-1)
+        self.model_status.setText(f"已获取 {len(ids)} 个模型，可下拉选择")
+
+    def _on_models_failed(self, message: str) -> None:
+        self.btn_models.setEnabled(True)
+        self.model_status.setText(f"获取失败：{message}")
+
     def _test_connection(self) -> None:
-        """用当前填写的参数做一次最小请求，立刻暴露鉴权/地址问题。"""
+        """在后台线程用当前填写的参数做一次最小请求，避免卡死界面。"""
         from ..infra.llm.provider.base import LLMRequest
         from ..infra.llm.provider.openai_compatible import OpenAICompatibleProvider
 
+        if self._test_worker is not None and self._test_worker.isRunning():
+            return
         base_url = self.base_url.text().strip()
-        model = self.model.text().strip()
+        model = self.model.currentText().strip()
         key = self.api_key.text().strip() or resolve_api_key(self.settings)
         if not base_url:
             QMessageBox.warning(self, "无法测试", "请先填写 Base URL")
             return
         self.btn_test.setEnabled(False)
         self.btn_test.setText("测试中…")
-        try:
-            provider = OpenAICompatibleProvider(
-                base_url=base_url,
-                api_key=key,
-                model=model,
-                timeout=float(self.settings.get("llm.timeout_seconds", 180)),
-                max_retries=1,
+
+        provider = OpenAICompatibleProvider(
+            base_url=base_url,
+            api_key=key,
+            model=model,
+            timeout=float(self.settings.get("llm.timeout_seconds", 180)),
+            max_retries=1,
+            session_id=str(self.settings.get("llm.session_id", "") or ""),
+        )
+
+        def _run(_progress):
+            return provider.complete(
+                LLMRequest(system="连通性测试", user="只回复 OK", max_tokens=64)
             )
-            response = provider.complete(
-                LLMRequest(system="连通性测试", user="回复 OK", max_tokens=16)
-            )
-        except Exception as exc:  # noqa: BLE001
-            QMessageBox.critical(self, "测试失败", f"{type(exc).__name__}: {exc}")
+
+        self._test_worker = Worker(_run, parent=self)
+        self._test_worker.completed.connect(lambda resp, m=model: self._on_test_done(resp, m))
+        self._test_worker.failed.connect(self._on_test_failed)
+        self._test_worker.start()
+
+    def _on_test_done(self, response, model: str) -> None:
+        self.btn_test.setEnabled(True)
+        self.btn_test.setText("测试连接")
+        if response is None:
             return
-        finally:
-            self.btn_test.setEnabled(True)
-            self.btn_test.setText("测试连接")
         if response.error:
             QMessageBox.critical(
                 self,
@@ -222,17 +390,31 @@ class SettingsDialog(QDialog):
                 "常见原因：API Key 无效/过期、Base URL 错误、模型名不可用。",
             )
             return
+        if response.finish_reason == "length" and not response.content.strip():
+            QMessageBox.warning(
+                self,
+                "已连通但输出被截断",
+                f"模型 {model} 鉴权与地址均正常，但思考阶段耗尽了输出预算"
+                "（finish_reason=length）。\n"
+                "核对流程使用更大的预算；若频繁出现，请换非推理模型或调大 review_max_tokens。",
+            )
+            return
         QMessageBox.information(
             self,
             "连接正常",
             f"模型 {model} 调用成功（耗时 {response.latency_ms} ms）。",
         )
 
+    def _on_test_failed(self, message: str) -> None:
+        self.btn_test.setEnabled(True)
+        self.btn_test.setText("测试连接")
+        QMessageBox.critical(self, "测试失败", message)
+
     def _save(self) -> None:
         s = self.settings
         s.set("llm.provider", self.provider_combo.currentData())
         s.set("llm.base_url", self.base_url.text().strip())
-        s.set("llm.model", self.model.text().strip())
+        s.set("llm.model", self.model.currentText().strip())
         try:
             s.set("llm.temperature", float(self.temperature.text() or 0))
             s.set("check.confidence_threshold", float(self.threshold.text() or 0.8))
@@ -264,10 +446,15 @@ class SettingsDialog(QDialog):
                     "values": values,
                 },
             )
-        s.save_local()
         # 去掉复制时带入的首尾空白/换行：非法字符会让请求头被 httpx 拒绝
         key = clean_credential(self.api_key.text())
+        store = secret_store(s)
         if key:
-            secret_store(s).set(SECRET_KEY_NAME, key)
+            store.set(SECRET_KEY_NAME, key)
+            # 先清除 YAML 中的明文密钥，再落盘 settings.local.yaml
             s.set("llm.api_key", "")
+        elif store.has(SECRET_KEY_NAME):
+            # 用户明确清空了 API Key 输入框时同步清理凭据库
+            store.set(SECRET_KEY_NAME, "")
+        s.save_local()
         self.accept()

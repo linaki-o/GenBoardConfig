@@ -70,6 +70,22 @@ class Settings:
             yaml.safe_dump(self.data, fh, allow_unicode=True, sort_keys=False)
         return local
 
+    def save_local_key(self, path: str, value: Any) -> Path:
+        """只更新 settings.local.yaml 中的一个键，避免覆盖运行期间在外部改动的其他配置。"""
+        local = self.config_dir / "settings.local.yaml"
+        data: dict[str, Any] = {}
+        if local.exists():
+            with local.open("r", encoding="utf-8") as fh:
+                data = yaml.safe_load(fh) or {}
+        node = data
+        parts = path.split(".")
+        for part in parts[:-1]:
+            node = node.setdefault(part, {})
+        node[parts[-1]] = value
+        with local.open("w", encoding="utf-8") as fh:
+            yaml.safe_dump(data, fh, allow_unicode=True, sort_keys=False)
+        return local
+
     def load_yaml(self, filename: str) -> dict[str, Any]:
         path = self.config_dir / filename
         if not path.exists():

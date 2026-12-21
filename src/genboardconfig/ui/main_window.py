@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 from pathlib import Path
 
 from PySide6.QtCore import QSortFilterProxyModel, Qt, QTimer, Signal
@@ -39,7 +40,11 @@ from ..app.service_factory import (
     build_check_usecase,
     build_schema_resolver,
     detect_series,
+    ic_type_label,
+    ic_type_options,
+    ic_type_rule,
     profile_for_series,
+    series_notice,
 )
 from ..domain.excel_schema import ExcelSchema, SchemaResolution, series_contract
 from ..domain.models import (
@@ -102,7 +107,10 @@ class ResultFilterProxy(QSortFilterProxyModel):
                     result.expected_value,
                     result.current_value,
                     result.notes,
+                    result.symbol,
+                    " ".join(result.signals),
                     row.req.pin_name_raw if row.req else "",
+                    row.req.net_name if row.req else "",
                     row.req.function_name if row.req else "",
                     row.req.config_key if row.req else "",
                     row.req.sheet if row.req else "",
@@ -123,12 +131,14 @@ class MainWindow(QMainWindow):
         self.session = Session()
         self.profile = None
         self._series: str = ""
+        self._series_notice: str = ""
         self._manual_schema: ExcelSchema | None = None
         self.check_usecase: CheckUseCase = build_check_usecase(self.settings)
         self.apply_usecase: ApplyUseCase = build_apply_usecase()
         self.report_usecase = ReportUseCase()
         self.worker: Worker | None = None
         self.preview: ApplyOutcome | None = None
+        self._last_backup_path: str = ""
         # 侧栏可见性偏好：左侧「核对概览」默认折叠，右侧「条目详情」默认展开
         self._left_dock_visible = False
         self._right_dock_visible = True
@@ -136,6 +146,8 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._build_actions()
+        self._sync_ic_combo()
+        self._detect_profile()
         self._update_actions()
 
     # ------------------------------------------------------------------
@@ -162,45 +174,67 @@ class MainWindow(QMainWindow):
     def _build_topbar(self) -> QWidget:
         bar = QFrame()
         bar.setObjectName("topbar")
-        row = QHBoxLayout(bar)
-        row.setContentsMargins(12, 8, 12, 8)
-        row.setSpacing(8)
+        outer = QVBoxLayout(bar)
+        outer.setContentsMargins(12, 8, 12, 8)
+        outer.setSpacing(6)
 
-        row.addWidget(QLabel("GPIO 表"))
+        files = QHBoxLayout()
+        files.setSpacing(8)
+        files.addWidget(QLabel("GPIO 表"))
         self.excel_edit = QLineEdit()
         self.excel_edit.setPlaceholderText("选择 Excel GPIO 分配表 (*.xlsx)")
         self.excel_edit.setReadOnly(True)
-        row.addWidget(self.excel_edit, 2)
+        files.addWidget(self.excel_edit, 1)
         self.btn_excel = QPushButton("浏览…")
         self.btn_excel.clicked.connect(self._pick_excel)
-        row.addWidget(self.btn_excel)
+        files.addWidget(self.btn_excel)
 
-        row.addWidget(QLabel("板级配置"))
+        files.addSpacing(8)
+        files.addWidget(QLabel("板级配置"))
         self.c_edit = QLineEdit()
         self.c_edit.setPlaceholderText("选择板级 C 配置文件 (*.c)")
         self.c_edit.setReadOnly(True)
-        row.addWidget(self.c_edit, 2)
+        files.addWidget(self.c_edit, 1)
         self.btn_c = QPushButton("浏览…")
         self.btn_c.clicked.connect(self._pick_c)
-        row.addWidget(self.btn_c)
+        files.addWidget(self.btn_c)
+        outer.addLayout(files)
 
-        row.addSpacing(12)
+        actions = QHBoxLayout()
+        actions.setSpacing(8)
+        actions.addWidget(QLabel("IC 类型"))
+        self.ic_combo = QComboBox()
+        self.ic_combo.setToolTip("选择 IC 类型以套用对应的解析与判定规则；「自动检测」按板级配置文件特征判断")
+        self.ic_combo.addItem("自动检测", "auto")
+        for key, label in ic_type_options():
+            self.ic_combo.addItem(label, key)
+            self.ic_combo.setItemData(
+                self.ic_combo.count() - 1, ic_type_rule(key), Qt.ToolTipRole
+            )
+        self.ic_combo.addItem("通用模式", "generic")
+        self.ic_combo.currentIndexChanged.connect(self._on_ic_type_changed)
+        actions.addWidget(self.ic_combo)
+
+        self.ic_hint = QLabel("")
+        actions.addWidget(self.ic_hint, 1)
+
         self.btn_check = QPushButton("开始核对")
         self.btn_check.setObjectName("primaryBtn")
         self.btn_check.clicked.connect(self._start_check)
-        row.addWidget(self.btn_check)
+        actions.addWidget(self.btn_check)
         self.btn_stop = QPushButton("停止")
         self.btn_stop.clicked.connect(self._stop)
-        row.addWidget(self.btn_stop)
+        actions.addWidget(self.btn_stop)
 
         self.btn_apply = QPushButton("应用修改")
         self.btn_apply.setObjectName("dangerBtn")
         self.btn_apply.clicked.connect(self._apply_changes)
-        row.addWidget(self.btn_apply)
+        actions.addWidget(self.btn_apply)
 
         self.btn_report = QPushButton("导出报告")
         self.btn_report.clicked.connect(self._export_report)
-        row.addWidget(self.btn_report)
+        actions.addWidget(self.btn_report)
+        outer.addLayout(actions)
         return bar
 
     def _build_center(self) -> QWidget:
@@ -266,6 +300,15 @@ class MainWindow(QMainWindow):
         self.btn_export_patch = QPushButton("导出 patch")
         self.btn_export_patch.clicked.connect(self._export_patch)
         bar2.addWidget(self.btn_export_patch)
+        self.btn_export_modified = QPushButton("仅导出修改后文件")
+        self.btn_export_modified.setToolTip("生成修改后的新文件，不覆盖原板级配置文件")
+        self.btn_export_modified.clicked.connect(self._export_modified_file)
+        bar2.addWidget(self.btn_export_modified)
+        self.btn_restore_backup = QPushButton("恢复上次备份")
+        self.btn_restore_backup.setToolTip("将原配置文件回滚至最近一次写回前的备份")
+        self.btn_restore_backup.setEnabled(False)
+        self.btn_restore_backup.clicked.connect(self._restore_last_backup)
+        bar2.addWidget(self.btn_restore_backup)
         dv.addLayout(bar2)
         self.diff_view = DiffView()
         dv.addWidget(self.diff_view, 1)
@@ -481,6 +524,14 @@ class MainWindow(QMainWindow):
         super().resizeEvent(event)
         self._schedule_pane_ratio()
 
+    def closeEvent(self, event) -> None:  # noqa: N802
+        if self.worker is not None:
+            from .settings_dialog import _detach_worker
+
+            _detach_worker(self.worker)
+            self.worker = None
+        super().closeEvent(event)
+
     # ------------------------------------------------------------------
     # 交互
     # ------------------------------------------------------------------
@@ -496,37 +547,83 @@ class MainWindow(QMainWindow):
             self._detect_profile()
             self._update_actions()
 
+    def _sync_ic_combo(self) -> None:
+        """把设置里的 IC 类型同步到下拉框（不触发保存）。"""
+        key = (self.settings.get("check.series", "auto") or "auto").lower()
+        index = self.ic_combo.findData(key)
+        self.ic_combo.blockSignals(True)
+        self.ic_combo.setCurrentIndex(index if index >= 0 else 0)
+        self.ic_combo.blockSignals(False)
+
+    def _on_ic_type_changed(self) -> None:
+        """手动选择 IC 类型：立即换用对应规则，并记住选择。"""
+        key = self.ic_combo.currentData() or "auto"
+        self.settings.set("check.series", key)
+        try:
+            self.settings.save_local_key("check.series", key)
+        except OSError as exc:
+            self._log(f"IC 类型未能写入设置文件：{exc}")
+        self._detect_profile()
+        self._update_actions()
+
     def _detect_profile(self) -> None:
-        """按项目系列（设置项 / 板级配置特征）选择核对档案。"""
-        series = (self.settings.get("check.series", "auto") or "auto").lower()
+        """按 IC 类型（手动选择 / 板级配置特征）装配核对档案与规则。"""
+        selected = (self.ic_combo.currentData() or "auto").lower()
         c_path = self.c_edit.text()
         detected = detect_series(c_path) if c_path else ""
-        if series == "auto":
-            series = detected or "ntk"
-        elif detected and detected != series:
-            # 手动指定与文件特征不一致时给出提示，避免用错档案得到看似正常的错误结果
-            self._log(
-                f"提示：「设置 → 项目系列」指定为 {series.upper()}，"
-                f"但板级配置文件特征判定为 {detected.upper()}，已按设置执行"
-            )
+        if selected != "auto":
+            series, source = selected, "手动选择"
+            if detected and detected != series:
+                self._log(
+                    f"提示：当前选择为 {series.upper()}，"
+                    f"但板级配置文件特征判定为 {detected.upper()}，已按手动选择执行"
+                )
+        elif c_path:
+            series, source = detected, "自动识别"
+        else:
+            series, source = "ntk", "默认（尚未选择板级配置）"
         if series != self._series:
             self._series = series
             self._manual_schema = None
+
+        self._series_notice = series_notice(series)
+        label = ic_type_label(series) or ("通用" if series == "generic" else series.upper())
+
         profile = profile_for_series(self.settings, series)
         if profile is None:
             self.profile = None
             self.check_usecase = build_check_usecase(self.settings)
-            self.lbl_profile.setText("通用模式")
-            self.lbl_profile.setToolTip("未匹配到档案，按「一行一配置项」通用规则核对")
-            return
-        self.profile = profile
-        self.check_usecase = build_check_usecase(self.settings, profile)
-        self.lbl_profile.setText(f"{profile.name}")
-        self.lbl_profile.setToolTip(
-            f"档案 id：{profile.id}；系列：{series.upper()}\n"
-            f"规则文件：config/profiles/{profile.id}.yaml"
+            rule = "通用规则（一行一配置项）"
+            if self._series_notice:
+                self.lbl_profile.setText(f"{label}（未接入专用规则 · 通用模式）")
+                self.lbl_profile.setToolTip(self._series_notice)
+                self._set_ic_hint("尚未接入专用规则，暂按通用规则（一行一配置项）核对", warning=True)
+            else:
+                self.lbl_profile.setText("通用模式")
+                self.lbl_profile.setToolTip("未匹配到档案，按「一行一配置项」通用规则核对")
+                self._set_ic_hint(rule)
+        else:
+            self.profile = profile
+            self.check_usecase = build_check_usecase(self.settings, profile)
+            rule = ic_type_rule(series)
+            self.lbl_profile.setText(profile.name)
+            self.lbl_profile.setToolTip(
+                f"档案 id：{profile.id}；IC 类型：{label}\n"
+                f"规则：{rule}\n"
+                f"规则文件：config/profiles/{profile.id}.yaml"
+            )
+            self._set_ic_hint(f"规则：{rule}（档案 {profile.id}）")
+        self._log(f"IC 类型：{label}（{source}）；规则：{rule}")
+        if self._series_notice:
+            self._log(self._series_notice)
+
+    def _set_ic_hint(self, text: str, warning: bool = False) -> None:
+        """IC 类型选择器旁的一行说明：当前生效的规则（占位类型用醒目色）。"""
+        self.ic_hint.setText(text)
+        self.ic_hint.setToolTip(self._series_notice or text)
+        self.ic_hint.setStyleSheet(
+            "color:#b45309;font-size:12px;" if warning else "color:#64748b;font-size:12px;"
         )
-        self._log(f"已识别档案：{profile.name}（{series.upper()}）")
 
     def _pick_c(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "选择板级配置文件", "", C_FILTER)
@@ -541,9 +638,16 @@ class MainWindow(QMainWindow):
             self.act_schema.setEnabled(ready and (self.worker is None))
         self.btn_check.setEnabled(ready and (self.worker is None))
         self.btn_stop.setEnabled(self.worker is not None)
+        self.ic_combo.setEnabled(self.worker is None)
         has_result = bool(self.session.check_result.results)
         self.btn_apply.setEnabled(has_result and self.worker is None)
         self.btn_report.setEnabled(has_result)
+        if hasattr(self, "btn_export_modified"):
+            self.btn_export_modified.setEnabled(has_result and self.worker is None)
+        if hasattr(self, "btn_restore_backup"):
+            self.btn_restore_backup.setEnabled(
+                bool(self._last_backup_path) and Path(self._last_backup_path).exists() and self.worker is None
+            )
     def _log(self, text: str) -> None:
         self.log_view.append(text)
         self.log_view.verticalScrollBar().setValue(
@@ -601,7 +705,14 @@ class MainWindow(QMainWindow):
             return
         excel_path = self.excel_edit.text()
         c_path = self.c_edit.text()
-        self.session = Session(excel_path=excel_path, c_path=c_path)
+        self.session = Session(
+            excel_path=excel_path,
+            c_path=c_path,
+            workdir_override=str(self.settings.get("output.workdir", "") or ""),
+        )
+        if self._series_notice:
+            self.session.warnings.append(self._series_notice)
+        self.preview = None
         self.result_model.set_result(None)
         self.diff_view.set_diff("")
         self.stat_cards.set_counts({})
@@ -616,12 +727,12 @@ class MainWindow(QMainWindow):
 
         def phase1(progress):
             progress("识别 Excel 表结构 ...", 0.03)
+            # 严格遵循四级优先级：手动配置 > 本地模板缓存 > 内置规则快路径 > LLM 推断
             return resolver.resolve(
                 excel_path,
                 self.profile,
                 manual_schema=self._manual_schema,
                 use_llm=use_llm,
-                prefer_llm_when_not_builtin=use_llm,
             )
 
         phase1_worker = Worker(phase1, self)
@@ -755,14 +866,31 @@ class MainWindow(QMainWindow):
             self.warn_view.setPlainText(
                 "\n".join(result.warnings + model_errors) or "\n".join(model_errors)
             )
-            self.status_label.setText("模型调用失败，残余项需人工确认")
+            self.status_label.setText("模型未给出结论，残余项需人工确认（原因见运行日志）")
+        else:
+            self.status_label.setText("核对完成")
         self.compare_view.set_result(result)
         self._apply_filters()
-        self.status_label.setText("核对完成")
+        # 核对完成后立即生成变更 Diff 预览，便于应用前人工审阅（UC-03 / FR-06.2）
+        self._refresh_diff_preview()
         self._log(
             f"核对完成：一致 {result.summary.match}，不一致 {result.summary.mismatches}，"
             f"缺失 {result.summary.missing}，歧义 {result.summary.ambiguous}"
         )
+
+    def _refresh_diff_preview(self) -> None:
+        if not self.session.check_result.results or self.session.c_parse is None:
+            self.preview = None
+            self.diff_view.set_diff("")
+            return
+        preview = self.apply_usecase.preview(self.session)
+        self.preview = preview
+        header = (
+            f"预览变更：+{preview.added} / -{preview.removed} 行（共 {len(preview.edits)} 处修改，尚未落盘）"
+            if preview.diff
+            else preview.message
+        )
+        self.diff_view.set_diff(preview.diff, header)
 
     def _on_failed(self, message: str) -> None:
         self._log(f"错误：{message}")
@@ -857,7 +985,7 @@ class MainWindow(QMainWindow):
             f"（来源：{res.source.value}，置信度 {res.confidence:.2f}）<br>"
         )
         if res.notes:
-            lines.append(f"说明：{res.notes}<br>")
+            lines.append(f"说明：{html.escape(res.notes)}<br>")
         if res.attribute_results:
             lines.append("<br><b>逐属性核对</b><table width='100%' cellspacing='0' cellpadding='2'>")
             lines.append(
@@ -878,32 +1006,31 @@ class MainWindow(QMainWindow):
                         f"<div style='color:#7c3aed;font-size:11px'>"
                         f"模型判定：{'等效' if attr.llm_equivalent else '不等效'}"
                         f"（置信度 {attr.llm_confidence:.2f}）"
-                        f"{('　' + attr.llm_reason) if attr.llm_reason else ''}</div>"
+                        f"{('　' + html.escape(attr.llm_reason)) if attr.llm_reason else ''}</div>"
                     )
                 note = (
-                    f"<div style='color:#64748b;font-size:11px'>{attr.notes}</div>"
+                    f"<div style='color:#64748b;font-size:11px'>{html.escape(attr.notes)}</div>"
                     if attr.notes
                     else ""
                 )
                 lines.append(
-                    f"<tr><td>{attr.label}</td><td>{self.detail.mono(attr.expected or '-')}</td>"
+                    f"<tr><td>{html.escape(attr.label)}</td><td>{self.detail.mono(attr.expected or '-')}</td>"
                     f"<td>{self.detail.mono(attr.actual or '-')}</td>"
-                    f"<td style='color:{color}'>{attr.status.value}</td>"
-                    f"<td>{source_label.get(attr.source.value, attr.source.value)}</td></tr>"
+                    f"<td style='color:{color}'>{html.escape(STATUS_LABELS.get(attr.status.value, attr.status.value))}</td>"
+                    f"<td>{html.escape(source_label.get(attr.source.value, attr.source.value))}</td></tr>"
                     f"<tr><td colspan='5'>{extra}{note}</td></tr>"
                 )
             lines.append("</table>")
         elif res.evidence:
             lines.append("<b>依据</b><br>")
             for e in res.evidence:
-                lines.append(f"<div class='snippet'>L{e.line} {e.snippet}</div>")
-        if not res.attribute_results:
-            for e in res.evidence:
-                lines.append(f"<div class='snippet'>L{e.line} {e.snippet}</div>")
+                lines.append(
+                    f"<div class='snippet'>L{e.line} {html.escape(e.snippet)}</div>"
+                )
         change = res.proposed_change
         if change.type.value != "none":
             lines.append(
-                f"<br><b>建议修改</b> [{change.type.value}] {change.reason}"
+                f"<br><b>建议修改</b> [{html.escape(change.type.value)}] {html.escape(change.reason)}"
             )
         self.detail.show_result("".join(lines))
 
@@ -936,40 +1063,63 @@ class MainWindow(QMainWindow):
         if not indexes:
             QMessageBox.information(self, "提示", "请先选中一行")
             return
-        src_index = self.proxy.mapToSource(indexes[0])
-        row = self.result_model.row_at(src_index)
-        if row is None:
-            return
-        res = row.result
-        res.status = status
-        res.source = Source.HUMAN
-        res.confidence = 1.0
         note = self.override_note.toPlainText().strip()
-        if note:
-            res.notes = note
-        if status == CheckStatus.MISMATCH:
-            entry = self.session.entries_by_id().get(
-                res.matched_entry_ids[0] if res.matched_entry_ids else ""
-            )
-            if entry is not None:
-                res.current_value = entry.value_raw
-                res.proposed_change.type = (
-                    ChangeType.SET_MACRO
-                    if entry.kind.value in {"macro", "macro_func"}
-                    else ChangeType.SET_STRUCT_FIELD
-                    if entry.kind.value == "struct_field"
-                    else ChangeType.SET_ARRAY_ITEM
-                    if entry.kind.value == "array_item"
-                    else ChangeType.NONE
+        entries_by_id = self.session.entries_by_id()
+        last_row = None
+        changed_ids: list[str] = []
+        for proxy_idx in indexes:
+            src_index = self.proxy.mapToSource(proxy_idx)
+            row = self.result_model.row_at(src_index)
+            if row is None:
+                continue
+            res = row.result
+            res.status = status
+            res.source = Source.HUMAN
+            res.confidence = 1.0
+            if note:
+                res.notes = note
+            if status == CheckStatus.MISMATCH and not res.attribute_results:
+                entry = entries_by_id.get(
+                    res.matched_entry_ids[0] if res.matched_entry_ids else ""
                 )
-                res.proposed_change.target = entry.id
-                res.proposed_change.old_value = entry.value_raw
-                res.proposed_change.new_value = res.expected_value
-                res.proposed_change.reason = "人工判定为不一致"
-        self.result_model.update_row(src_index.row())
-        self.stat_cards.set_counts(self._recount())
-        self._show_detail(row)
-        self._log(f"人工改判：{res.requirement_id} → {status.value}")
+                if entry is not None:
+                    res.current_value = entry.value_raw
+                    res.proposed_change.type = (
+                        ChangeType.SET_MACRO
+                        if entry.kind.value in {"macro", "macro_func", "rtk_block"}
+                        else ChangeType.SET_PORT_BIT
+                        if entry.kind.value == "port_bit"
+                        else ChangeType.SET_STRUCT_FIELD
+                        if entry.kind.value == "struct_field"
+                        else ChangeType.SET_ARRAY_ITEM
+                        if entry.kind.value == "array_item"
+                        else ChangeType.NONE
+                    )
+                    res.proposed_change.target = entry.id
+                    res.proposed_change.old_value = entry.value_raw
+                    res.proposed_change.new_value = res.expected_value
+                    res.proposed_change.reason = "人工判定为不一致"
+            self.result_model.update_row(src_index.row())
+            changed_ids.append(res.requirement_id)
+            last_row = row
+
+        counts = self._recount()
+        summary = self.session.check_result.summary
+        summary.counts = counts
+        summary.match = counts.get(CheckStatus.MATCH.value, 0)
+        summary.mismatches = counts.get(CheckStatus.MISMATCH.value, 0)
+        summary.missing = counts.get(CheckStatus.MISSING.value, 0)
+        summary.ambiguous = counts.get(CheckStatus.AMBIGUOUS.value, 0)
+        summary.not_applicable = counts.get(CheckStatus.NOT_APPLICABLE.value, 0)
+        summary.unresolved = counts.get(CheckStatus.UNRESOLVED.value, 0)
+
+        self.stat_cards.set_counts(counts)
+        self.compare_view.set_result(self.session.check_result)
+        self._refresh_diff_preview()
+        if last_row is not None:
+            self._show_detail(last_row)
+        self.override_note.clear()
+        self._log(f"人工改判：{'、'.join(changed_ids)} → {status.value}")
 
     def _recount(self) -> dict[str, int]:
         counts: dict[str, int] = {}
@@ -1026,18 +1176,77 @@ class MainWindow(QMainWindow):
 
         def task(progress):
             progress("写回中 ...", 0.2)
-            outcome = self.apply_usecase.apply(self.session)
+            outcome = self.apply_usecase.apply(
+                self.session,
+                overwrite=True,
+                run_semantic=bool(self.settings.get("validate.run_semantic_recheck", True)),
+                use_gcc=bool(self.settings.get("validate.use_gcc", False)),
+                gcc_path=str(self.settings.get("validate.gcc_path", "gcc") or "gcc"),
+            )
             progress("完成", 1.0)
             return outcome
 
-        self.worker = Worker(task, self)
-        self.worker.progress.connect(self._on_progress)
-        self.worker.log.connect(self._log)
-        self.worker.completed.connect(self._on_apply_done)
-        self.worker.failed.connect(self._on_failed)
-        self.worker.finished.connect(self._on_worker_finished)
+        apply_worker = Worker(task, self)
+        self.worker = apply_worker
+        apply_worker.progress.connect(self._on_progress)
+        apply_worker.log.connect(self._log)
+        apply_worker.completed.connect(self._on_apply_done)
+        apply_worker.failed.connect(self._on_failed)
+        apply_worker.finished.connect(lambda w=apply_worker: self._on_worker_finished(w))
         self._update_actions()
-        self.worker.start()
+        apply_worker.start()
+
+    def _export_modified_file(self) -> None:
+        """仅导出修改后的板级配置文件而不覆盖原文件（FR-07.6）。"""
+        if not self.session.check_result.results or self.session.c_parse is None:
+            return
+        src = Path(self.session.c_path)
+        default_out = src.with_name(f"{src.stem}.genboard{src.suffix or '.c'}")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "导出修改后的配置文件", str(default_out), C_FILTER
+        )
+        if not path:
+            return
+        outcome = self.apply_usecase.apply(
+            self.session,
+            overwrite=False,
+            run_semantic=bool(self.settings.get("validate.run_semantic_recheck", True)),
+            use_gcc=bool(self.settings.get("validate.use_gcc", False)),
+            gcc_path=str(self.settings.get("validate.gcc_path", "gcc") or "gcc"),
+            export_path=path,
+        )
+        self._log(outcome.message)
+        if outcome.applied:
+            QMessageBox.information(self, "导出完成", outcome.message)
+        else:
+            QMessageBox.warning(self, "导出未完成", outcome.message)
+
+    def _restore_last_backup(self) -> None:
+        """一键恢复最近一次写回前的备份文件（UC-04）。"""
+        from ..infra.diff.patcher import restore_file
+
+        if not self._last_backup_path or not Path(self._last_backup_path).exists():
+            QMessageBox.information(self, "提示", "暂无可恢复的备份文件")
+            return
+        target = Path(self.session.c_path)
+        confirm = QMessageBox.question(
+            self,
+            "确认恢复备份",
+            f"即将从备份恢复：\n{self._last_backup_path}\n→ {target}\n\n是否继续？",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if confirm != QMessageBox.Yes:
+            return
+        restore_file(self._last_backup_path, target)
+        if self.session.parser is not None:
+            try:
+                self.session.c_parse = self.session.parser.parse(target)
+                self.session.check_result.c_file_hash = self.session.c_parse.file_hash
+            except Exception:  # noqa: BLE001
+                pass
+        self._log(f"已恢复备份：{self._last_backup_path} → {target}")
+        QMessageBox.information(self, "恢复完成", f"已从备份恢复：\n{target}")
 
     def _on_apply_done(self, outcome) -> None:
         if not isinstance(outcome, ApplyOutcome):
@@ -1045,6 +1254,7 @@ class MainWindow(QMainWindow):
         self.preview = outcome
         self._log(outcome.message)
         if outcome.backup_path:
+            self._last_backup_path = outcome.backup_path
             self._log(f"备份文件：{outcome.backup_path}")
         if outcome.skipped:
             self._log("以下条目无法自动修改：\n  " + "\n  ".join(outcome.skipped))
@@ -1057,8 +1267,9 @@ class MainWindow(QMainWindow):
                 self._log(f"  新增差异：{item}")
         self.diff_view.set_diff(outcome.diff, outcome.message)
         self.tabs.setCurrentIndex(1)
-        if outcome.rolled_back:
-            QMessageBox.warning(self, "已回滚", outcome.message)
+        self._update_actions()
+        if outcome.rolled_back or not outcome.applied:
+            QMessageBox.warning(self, "未应用", outcome.message)
         else:
             QMessageBox.information(self, "完成", outcome.message)
         self.status_label.setText(outcome.message)
@@ -1082,15 +1293,31 @@ class MainWindow(QMainWindow):
         if not self.session.check_result.results:
             return
         path, _ = QFileDialog.getSaveFileName(
-            self, "导出核对报告", str(self.session.workdir / "report.html"), "HTML (*.html)"
+            self,
+            "导出核对报告",
+            str(self.session.workdir / "report.xlsx"),
+            "Excel 报告 (*.xlsx);;HTML 报告 (*.html);;CSV 报告 (*.csv)",
         )
         if not path:
             return
+        chosen = Path(path)
+        suffix = chosen.suffix.lower()
         diff = self.preview.diff if self.preview else ""
-        out = self.report_usecase.export_html(self.session, diff, path)
-        csv_out = self.report_usecase.export_csv(self.session, path.with_suffix(".csv"))
-        self._log(f"报告已导出：{out} / {csv_out}")
-        QMessageBox.information(self, "导出完成", f"{out}\n{csv_out}")
+        outputs: list[Path] = []
+        if suffix == ".xlsx":
+            outputs.append(self.report_usecase.export_xlsx(self.session, chosen))
+            outputs.append(
+                self.report_usecase.export_html(self.session, diff, chosen.with_suffix(".html"))
+            )
+        elif suffix == ".csv":
+            outputs.append(self.report_usecase.export_csv(self.session, chosen))
+        else:
+            outputs.append(self.report_usecase.export_html(self.session, diff, chosen))
+            outputs.append(self.report_usecase.export_csv(self.session, chosen.with_suffix(".csv")))
+            outputs.append(self.report_usecase.export_xlsx(self.session, chosen.with_suffix(".xlsx")))
+        msg = " / ".join(str(p) for p in outputs)
+        self._log(f"报告已导出：{msg}")
+        QMessageBox.information(self, "导出完成", "\n".join(str(p) for p in outputs))
 
     def _open_settings(self) -> None:
         from .settings_dialog import SettingsDialog
@@ -1100,6 +1327,7 @@ class MainWindow(QMainWindow):
         dlg = SettingsDialog(self.settings, self, self.profile)
         if dlg.exec():
             self.settings = dlg.settings
+            self._sync_ic_combo()
             self._detect_profile()
             self._log("设置已保存")
 

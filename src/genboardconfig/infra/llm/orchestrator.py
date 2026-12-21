@@ -25,11 +25,13 @@ from .schema import (
     COLUMN_JSON_SCHEMA,
     EXCEL_SCHEMA_JSON_SCHEMA,
     FUNCTION_JSON_SCHEMA,
+    PIN_MATCH_JSON_SCHEMA,
     SYMBOL_JSON_SCHEMA,
     LlmCheckResponse,
     LlmColumnResponse,
     LlmExcelSchemaResponse,
     LlmFunctionResponse,
+    LlmPinMatchResponse,
     LlmSymbolResponse,
 )
 
@@ -89,49 +91,81 @@ class LLMOrchestrator:
         done = 0
         for start in range(0, total, self.batch_size):
             batch = requirements[start : start + self.batch_size]
-            payload = {
-                "requirements": [
-                    self._req_payload(req, candidates_by_req.get(req.id, []))
-                    for req in batch
-                ]
-            }
-            user = json.dumps(payload, ensure_ascii=False, indent=2)
-            system = self._system_prompt("check_gpio")
-            self.stats.events.append(
-                f"→ 请求模型复核 {len(reqs)} 条（后端 {self.provider.name}/"
-                f"{self.provider.model_name}）："
-                + "、".join(f"{r.id}={r.expected_value}" for r in reqs[:5])
-            )
-            response = self.provider.complete(
-                LLMRequest(
-                    system=system,
-                    user=self.masker.mask(user),
-                    json_schema=CHECK_JSON_SCHEMA,
-                    temperature=self.temperature,
-                    max_tokens=self.max_tokens,
-                )
-            )
-            self._absorb(response)
-            if response.error or not isinstance(response.parsed, dict):
-                results.extend(self._fallback(batch, response.error or "模型输出无法解析"))
-            else:
-                try:
-                    parsed = LlmCheckResponse.model_validate(response.parsed)
-                except Exception as exc:  # noqa: BLE001
-                    results.extend(self._fallback(batch, f"结构校验失败: {exc}"))
-                else:
-                    results.extend(self._to_results(parsed, batch, by_id))
+            results.extend(self._check_batch(batch, candidates_by_req, by_id))
             done += len(batch)
             if progress:
                 progress(f"大模型核对 {done}/{total}", done / total)
         return results
+
+    def _check_batch(
+        self,
+        batch: list[GPIORequirement],
+        candidates_by_req: dict[str, list[dict[str, Any]]],
+        by_id: dict[str, ConfigEntry],
+    ) -> list[MatchResult]:
+        payload = {
+            "requirements": [
+                self._req_payload(req, candidates_by_req.get(req.id, []))
+                for req in batch
+            ]
+        }
+        user = json.dumps(payload, ensure_ascii=False, indent=2)
+        system = self._system_prompt("check_gpio")
+        self.stats.events.append(
+            f"→ 请求模型复核 {len(batch)} 条（后端 {self.provider.name}/"
+            f"{self.provider.model_name}）："
+            + "、".join(f"{r.id}={r.expected_value}" for r in batch[:5])
+        )
+        response = self.provider.complete(
+            LLMRequest(
+                system=system,
+                user=self.masker.mask(user),
+                json_schema=CHECK_JSON_SCHEMA,
+                temperature=self.temperature,
+                max_tokens=self.max_tokens,
+            )
+        )
+        self._absorb(response)
+        split = self._split_plan(batch, response)
+        if split is not None:
+            return self._check_batch(batch[:split], candidates_by_req, by_id) + self._check_batch(
+                batch[split:], candidates_by_req, by_id
+            )
+        if response.error or not isinstance(response.parsed, dict):
+            return self._fallback(batch, response.error or "模型输出无法解析")
+        try:
+            parsed = LlmCheckResponse.model_validate(response.parsed)
+        except Exception as exc:  # noqa: BLE001
+            return self._fallback(batch, f"结构校验失败: {exc}")
+        return self._to_results(parsed, batch, by_id)
+
+    def _split_plan(self, batch: list, response) -> int | None:
+        """超时或输出被截断时返回拆分位置（一半），否则 None。
+
+        推理模型批次越大思考越久，拆小重试通常能过；鉴权/参数类错误拆了也没用，不拆。
+        """
+        if len(batch) < 2:
+            return None
+        if response.error:
+            if "超时" not in response.error and "timeout" not in response.error.lower():
+                return None
+            reason = "超时"
+        elif str(getattr(response, "finish_reason", "") or "") == "length":
+            reason = "输出被截断"
+        else:
+            return None
+        half = len(batch) // 2
+        self.stats.events.append(
+            f"  ↻ {len(batch)} 条一批{reason}，拆成 {half}+{len(batch) - half} 重试"
+        )
+        return half
 
     def review_functions(
         self,
         items: list[dict[str, Any]],
         progress: ProgressFn | None = None,
     ) -> dict[str, tuple[bool, float, str, bool | None, str]]:
-        """功能名等效关系复核（RTK 专用功能名 vs Excel (App) 功能名）。
+        """功能名等效关系复核（RTK (App) 功能名 / ESWIN C、F 列功能名）。
 
         items: [{requirement_id, net_name, excel_function, header_function,
                  pad, excel_gpio_type, excel_description, options:[...]}]
@@ -160,6 +194,89 @@ class LLMOrchestrator:
         """某个条目复核失败的具体原因（没有则空串）。"""
         return self._review_failures.get(requirement_id, "")
 
+    def match_pins(
+        self,
+        items: list[dict[str, Any]],
+        progress: ProgressFn | None = None,
+    ) -> dict[str, tuple[str, float, str]]:
+        """引脚区块 ↔ HSI 行的兜底匹配（ESWIN：注释网络名精确匹配不上时）。
+
+        items: [{entry_id, net_name, gpio_name, macro, options, candidates:[...]}]
+        返回 {entry_id: (requirement_id, confidence, reason)}；
+        ``requirement_id`` 为空串表示模型认为 HSI 中没有对应行。
+        """
+        out: dict[str, tuple[str, float, str]] = {}
+        if not items:
+            return out
+        batches = [
+            items[start : start + self.batch_size]
+            for start in range(0, len(items), self.batch_size)
+        ]
+        done = 0
+        for batch in batches:
+            self._match_pins_batch(batch, out)
+            done += len(batch)
+            if progress:
+                progress(f"引脚定位完成：{done}/{len(items)}", done / len(items))
+        return out
+
+    def _match_pins_batch(
+        self,
+        batch: list[dict[str, Any]],
+        out: dict[str, tuple[str, float, str]],
+    ) -> None:
+        """送一批引脚做 HSI 行定位，结论合并进 out。"""
+        payload = {"task": "match_pins", "items": batch}
+        net_by_id = {i.get("entry_id", ""): i.get("net_name", "") for i in batch}
+        self.stats.events.append(
+            f"→ 请求模型定位引脚所在 HSI 行 {len(batch)} 条"
+            f"（后端 {self.provider.name}/{self.provider.model_name}）："
+            + "、".join(str(i.get("net_name")) for i in batch[:5])
+        )
+        response = self.provider.complete(
+            LLMRequest(
+                system=self._system_prompt("match_pins"),
+                user=self.masker.mask(json.dumps(payload, ensure_ascii=False, indent=2)),
+                json_schema=PIN_MATCH_JSON_SCHEMA,
+                temperature=0.0,
+                max_tokens=self.max_tokens,
+            )
+        )
+        self._absorb(response)
+        split = self._split_plan(batch, response)
+        if split is not None:
+            self._match_pins_batch(batch[:split], out)
+            self._match_pins_batch(batch[split:], out)
+            return
+        if response.error:
+            self._mark_review_failed(net_by_id, f"模型调用失败：{response.error[:180]}")
+            return
+        if not isinstance(response.parsed, dict):
+            self._mark_review_failed(
+                net_by_id, self._describe_bad_output(response, max_tokens=self.max_tokens)
+            )
+            return
+        try:
+            parsed = LlmPinMatchResponse.model_validate(response.parsed)
+        except Exception as exc:  # noqa: BLE001
+            self._mark_review_failed(
+                net_by_id, f"模型输出结构校验失败：{str(exc)[:180]}"
+            )
+            return
+        for item in parsed.matches:
+            out[item.entry_id] = (item.requirement_id, item.confidence, item.reason)
+            net = net_by_id.get(item.entry_id, item.entry_id)
+            self.stats.events.append(
+                f"  · {net}：模型定位到 {item.requirement_id or '（无对应行）'}"
+                f"，置信度 {item.confidence:.2f} —— {item.reason}"
+            )
+        missing = [eid for eid in net_by_id if eid not in out]
+        if missing:
+            reason = f"模型未对 {'、'.join(net_by_id.get(e, e) for e in missing)} 给出结论"
+            for eid in missing:
+                self._review_failures[eid] = reason
+            self._note_failure(reason)
+
     def _review_function_batch(
         self,
         batch: list[dict[str, Any]],
@@ -186,6 +303,11 @@ class LLMOrchestrator:
             )
         )
         self._absorb(response)
+        split = self._split_plan(batch, response)
+        if split is not None:
+            self._review_function_batch(batch[:split], out)
+            self._review_function_batch(batch[split:], out)
+            return
         if response.error:
             self._mark_review_failed(net_by_id, f"模型调用失败：{response.error[:180]}")
             return

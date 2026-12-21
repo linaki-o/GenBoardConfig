@@ -315,13 +315,42 @@ def test_resolver_builtin_fast_path_on_real_samples(tmp_path):
 
     ntk_xlsx = next((Path(__file__).resolve().parent.parent / "samples" / "NTK").glob("*.xlsx"))
     res_ntk = resolver.resolve(ntk_xlsx, ntk, use_llm=False)
-    assert res_ntk.needs_confirmation is False
+    assert res_ntk.needs_confirmation is True
     assert res_ntk.schema.source == "builtin"
+    assert res_ntk.workbook_summary is not None
 
     rtk_xlsx = next((Path(__file__).resolve().parent.parent / "samples" / "RTK").glob("*.XLSX"))
     res_rtk = resolver.resolve(rtk_xlsx, rtk, use_llm=False)
-    assert res_rtk.needs_confirmation is False
+    assert res_rtk.needs_confirmation is True
     assert res_rtk.schema.source == "builtin"
+    assert res_rtk.workbook_summary is not None
+
+
+def test_resolver_eswin_builtin_mapping_requires_confirmation(tmp_path):
+    from openpyxl import Workbook
+    from genboardconfig.infra.excel.schema_resolver import ExcelSchemaResolver
+    from genboardconfig.infra.excel.template_store import ExcelTemplateStore
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "HSI"
+    ws.append(["PIN Name", "Schematic Function", "GPIO TYPE", "Output PIN"])
+    ws.append(["TDI", "JTAG_TDI", "IN", ""])
+    xlsx = tmp_path / "eswin.xlsx"
+    wb.save(xlsx)
+
+    eswin = Profile.load(CONFIG_DIR / "profiles" / "eswin.yaml")
+    resolver = ExcelSchemaResolver(ExcelTemplateStore(tmp_path), orchestrator=None)
+    res = resolver.resolve(xlsx, eswin, use_llm=False)
+
+    assert res.needs_confirmation is True
+    assert res.schema.source == "builtin"
+    assert res.schema.columns == {
+        0: "pin_name",
+        1: "net_name",
+        2: "gpio_type",
+        3: "io_type",
+    }
 
 
 def test_resolver_ignores_unknown_values_in_filtered_out_rows(tmp_path):
@@ -341,7 +370,8 @@ def test_resolver_ignores_unknown_values_in_filtered_out_rows(tmp_path):
     rtk = Profile.load(CONFIG_DIR / "profiles" / "rtk.yaml")
     resolver = ExcelSchemaResolver(ExcelTemplateStore(tmp_path), orchestrator=None)
     res = resolver.resolve(xlsx, rtk, use_llm=False)
-    assert res.needs_confirmation is False
+    # 无未知取值只代表无需补充值映射；列映射仍须由用户确认。
+    assert res.needs_confirmation is True
     assert res.unknown_values == {}
 
 

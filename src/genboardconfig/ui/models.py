@@ -8,12 +8,12 @@ from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt
 from PySide6.QtGui import QBrush, QColor, QFont
 
 from ..domain.models import (
-    STATUS_LABELS,
     AttributeResult,
     CheckResult,
     CheckStatus,
     ConfigEntry,
     GPIORequirement,
+    status_label,
 )
 
 STATUS_COLORS = {
@@ -112,7 +112,7 @@ class ResultTableModel(QAbstractTableModel):
             reqs = {r.id: r for r in result.requirements}
             for res in result.results:
                 self._rows.append(_Row(res, reqs.get(res.requirement_id)))
-            if self._rows and self._rows[0].result.attribute_results:
+            if any(row.result.attribute_results for row in self._rows):
                 self._profile_mode = True
                 # 属性标签取所有行的并集：个别行缺少「功能名」属性时
                 # （如 Excel 未标 (App)），不能让整张表少一列
@@ -170,7 +170,7 @@ class ResultTableModel(QAbstractTableModel):
         req = row.req
         if self._profile_mode:
             if col == 0:
-                return STATUS_LABELS.get(res.status.value, res.status.value)
+                return status_label(res.status, res.missing_source, res.display_label)
             if col == 1:
                 return req.net_name or req.config_key if req else ""
             if col == 2:
@@ -192,7 +192,7 @@ class ResultTableModel(QAbstractTableModel):
 
         result = res
         if col == 0:
-            return STATUS_LABELS.get(result.status.value, result.status.value)
+            return status_label(result.status, result.missing_source, result.display_label)
         if col == 1:
             return req.sheet if req else ""
         if col == 2:
