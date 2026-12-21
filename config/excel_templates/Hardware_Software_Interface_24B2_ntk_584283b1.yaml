@@ -1,0 +1,47 @@
+id: Hardware_Software_Interface_24B2_ntk_584283b1
+name: Hardware_Software_Interface_24B2
+series: ntk
+fingerprint_exact: 08b496d49e1d9d1f
+fingerprint_set: 584283b13413369e
+sheet_hint: HSI
+header_row_hint: 5
+columns_exact:
+  0: bom_ref
+  1: chip_section
+  3: pin_name
+  4: description
+  6: net_name
+  7: io_type
+  9: gpio_type
+  12: power_on
+  13: power_saving
+  14: power_off
+  18: remark
+header_to_field:
+  'pin #': bom_ref
+  chip section: chip_section
+  pin name: pin_name
+  description/ function: description
+  schematic function: net_name
+  output pin 设定类型: io_type
+  gpio type(输入输出类别): gpio_type
+  power on(工具中的default level): power_on
+  power saving: power_saving
+  power off: power_off
+  check result remark: remark
+filter_field: gpio_type
+filter_values:
+- Input
+- OutPut
+na_values:
+- NA
+- /
+value_map:
+  direction:
+    Input: IN
+    OutPut: OUT
+  io_type:
+    Pull Down: LOW
+    Pull Up: HIGH
+  power_on:
+    Low: LOW

@@ -140,9 +140,10 @@ figcaption b{color:var(--ink2)}
   <a class="sub" href="#s3-4">步骤 4 · 确认不一致行</a>
   <a class="sub" href="#s3-5">步骤 5 · 应用修改</a>
   <a class="h2" href="#s4">4 · 状态判定与图例</a>
-  <a class="h2" href="#s5">5 · NTK / RTK 规则差异</a>
+  <a class="h2" href="#s5">5 · NTK / RTK / HIVIEW 规则差异</a>
   <a class="sub" href="#s5-1">NTK 端口位表</a>
   <a class="sub" href="#s5-2">RTK 引脚复用</a>
+  <a class="sub" href="#s5-3">HIVIEW XML 配置</a>
   <a class="h2" href="#s6">6 · 安全写回机制</a>
   <a class="h2" href="#s7">7 · 设置与模型接入</a>
   <a class="h2" href="#s8">8 · 常见问题排查</a>
@@ -159,7 +160,7 @@ figcaption b{color:var(--ink2)}
     <span>适用软件 genboardconfig 0.1.0</span>
     <span>运行平台 Windows 10 / 11</span>
     <span>Python ≥ 3.10（实测 3.12.10）</span>
-    <span>支持系列 NTK / RTK</span>
+    <span>支持系列 NTK / RTK / HIVIEW</span>
   </div>
 </div>
 
@@ -169,7 +170,7 @@ figcaption b{color:var(--ink2)}
   <a href="#s2">界面分区</a>
   <a href="#s3">操作流程</a>
   <a href="#s4">状态判定</a>
-  <a href="#s5">NTK / RTK</a>
+  <a href="#s5">NTK / RTK / HIVIEW</a>
   <a href="#s6">安全写回</a>
   <a href="#s7">设置</a>
   <a href="#s8">排查</a>
@@ -183,9 +184,9 @@ figcaption b{color:var(--ink2)}
   <p>把硬件工程师提供的 <b>GPIO 分配 Excel（HSI 表）</b> 与固件里的 <b>板级配置文件</b> 自动比对，找出「Excel 期望」与「代码实际」不一致的地方，确认后再由确定性代码安全写回。</p>
   <div class="kv">
     <div><b>输入 A</b><span>GPIO 分配表 Excel（<code>*.xlsx</code> / <code>*.XLSX</code>）</span></div>
-    <div><b>输入 B</b><span>板级配置源文件（<code>*.c</code> / <code>*.h</code>）</span></div>
+    <div><b>输入 B</b><span>板级配置源文件（<code>*.c</code> / <code>*.h</code> / <code>*.xml</code>）</span></div>
     <div><b>输出</b><span>差异预览 + 受控写回 + HTML/CSV 核对报告</span></div>
-    <div><b>适用系列</b><span>NTK（Novatek 端口位表）/ RTK（Realtek 引脚复用）</span></div>
+    <div><b>适用系列</b><span>NTK（Novatek 端口位表）/ RTK（Realtek 引脚复用）/ HIVIEW（XML 引脚配置）</span></div>
   </div>
 
   <div class="note tip">
@@ -367,6 +368,9 @@ GenBoardConfig/
     <circle cx="1008" cy="19" r="5" fill="#475569"/><circle cx="1023" cy="19" r="5" fill="#475569"/>
     <rect x="1" y="38" width="1038" height="24" fill="#f1f5f9" stroke="#e2e8f0"/>
     <text x="16" y="55" font-size="12" fill="#334155">文件</text>
+    <text x="56" y="55" font-size="12" fill="#334155">表结构映射</text>
+    <text x="136" y="55" font-size="12" fill="#334155">设置</text>
+    <text x="176" y="55" font-size="12" fill="#334155">视图</text>
     <text x="56" y="55" font-size="12" fill="#334155">设置</text>
     <text x="96" y="55" font-size="12" fill="#334155">视图</text>
     <rect x="1" y="62" width="1038" height="46" fill="#ffffff" stroke="#e2e8f0"/>
@@ -439,7 +443,7 @@ GenBoardConfig/
     <text x="392" y="156" font-size="11" fill="#94a3b8">管脚 / 功能 / 配置项 / 期望值 …</text>
     <rect x="237" y="166" width="570" height="26" fill="#f8fafc" stroke="#e2e8f0"/>
     <g font-size="10.5" fill="#475569">
-      <text x="250" y="183">状态</text><text x="336" y="183">网络名</text>
+      <text x="288" y="183">状态</text><text x="336" y="183">网络名</text>
       <text x="424" y="183">引脚</text><text x="472" y="183">占用信号</text><text x="552" y="183">方向</text>
       <text x="600" y="183">输出类型</text><text x="668" y="183">上电电平</text><text x="738" y="183">说明</text>
     </g>
@@ -651,8 +655,8 @@ GenBoardConfig/
     <div class="hd"><span class="n">1</span><h3>选择文件</h3></div>
     <ol>
       <li><b>GPIO 表</b>：点「浏览…」选择 GPIO 分配 Excel（<code>*.xlsx</code> / <code>*.XLSX</code>）。工具会自动定位 <code>HSI</code> 工作表并探测表头。</li>
-      <li><b>板级配置</b>：点「浏览…」选择板级配置文件（<code>*.c</code> 或 <code>*.h</code>），通常是 <code>BoardCfg.h</code>（NTK）或 <code>*PINSHARE.h</code>（RTK）。</li>
-      <li>选择完成后<b>立即自动识别核对档案</b>：按「设置 → 项目系列」或板级配置文件的特征（<code>detect_series</code>）判定为 NTK / RTK，并写入左下角「核对档案」。</li>
+      <li><b>板级配置</b>：点「浏览…」选择板级配置文件（<code>*.c</code> / <code>*.h</code> / <code>*.xml</code>），通常是 <code>BoardCfg.h</code>（NTK）、<code>*PINSHARE.h</code>（RTK）或 <code>*Pinshare*.xml</code>（HIVIEW）。</li>
+      <li>选择完成后<b>立即自动识别核对档案</b>：按「设置 → 项目系列」或板级配置文件的特征（<code>detect_series</code>）判定为 NTK / RTK / HIVIEW，并写入左下角「核对档案」。</li>
     </ol>
     <div class="note tip">
       <b>可选：先设置行过滤</b>
@@ -915,7 +919,7 @@ GenBoardConfig/
 </section>
 
 <section id="s5">
-  <h2><span class="no">5</span>NTK / RTK 规则差异</h2>
+  <h2><span class="no">5</span>NTK / RTK / HIVIEW 规则差异</h2>
   <p>工具用「核对档案（profile）」描述不同芯片系列的核对口径，配置文件位于 <code>config/profiles/</code>。</p>
 
   <table class="tight">
@@ -1046,6 +1050,94 @@ GenBoardConfig/
   </svg>
   </div>
   <figcaption><b>图 5-2　</b>RTK 五层判定：L0 行筛选 → L1 电气属性 → L2 功能名等效（交模型）→ L3 存在性 → L4 噪声。</figcaption>
+
+  <h3 id="s5-3">5.3 HIVIEW：XML 引脚配置</h3>
+  <p>HIVIEW 系列的板级配置是 <b>XML</b>，核对目标是 <code>&lt;PinIndex&gt;</code> 区块；与 Excel 的对应关系如下。</p>
+
+  <div class="svg-scroll">
+  <svg viewBox="0 0 1040 320" xmlns="http://www.w3.org/2000/svg" font-family="'Microsoft YaHei','Segoe UI',sans-serif">
+    <defs>
+      <marker id="hv-ar" markerWidth="9" markerHeight="7" refX="8" refY="3.5" orient="auto">
+        <path d="M0,0 L9,3.5 L0,7 z" fill="#64748b"/>
+      </marker>
+    </defs>
+
+    <!-- XML 侧 -->
+    <rect x="12" y="14" width="330" height="150" rx="10" fill="#f5f3ff" stroke="#7c3aed" stroke-width="1.8"/>
+    <text x="24" y="36" font-size="12.5" font-weight="700" fill="#5b21b6">板级配置（XML）</text>
+    <g font-family="Consolas,monospace" font-size="11.5" fill="#5b21b6">
+      <text x="24" y="60">&lt;Chip Name="HT6315A" PinType="881A1H"&gt;</text>
+      <text x="24" y="78">  &lt;PinIndex Value="7"&gt;</text>
+      <text x="24" y="96">    &lt;Function Value="1" Name="STBY_GPIO14" /&gt;</text>
+      <text x="24" y="114">    &lt;Pull Value="1" /&gt;</text>
+      <text x="24" y="132">    &lt;DriverCap Value="0" /&gt;</text>
+      <text x="24" y="150">    &lt;Direction Value="1" /&gt;</text>
+    </g>
+
+    <!-- Excel 侧 -->
+    <rect x="12" y="180" width="330" height="126" rx="10" fill="#f0f9ff" stroke="#0284c7" stroke-width="1.8"/>
+    <text x="24" y="202" font-size="12.5" font-weight="700" fill="#075985">GPIO 分配表（Excel HSI）</text>
+    <g font-size="11.5" fill="#0c4a6e">
+      <text x="24" y="226">A 列「PIN #」　　　　　　　 = 7</text>
+      <text x="24" y="248">G 列「Schematic Function」 = STBY_GPIO14</text>
+      <text x="24" y="270">H 列「Output PIN 设定类型」= Pull Down</text>
+      <text x="24" y="292">J 列「GPIO  TYPE…」　　　 = OutPut</text>
+    </g>
+
+    <!-- 箭头 -->
+    <g stroke="#64748b" stroke-width="1.6" fill="none" marker-end="url(#hv-ar)">
+      <path d="M346,78 L404,78"/>
+      <path d="M346,102 L404,102"/>
+      <path d="M346,126 L404,126"/>
+      <path d="M346,150 L404,150"/>
+    </g>
+
+    <!-- 规则表 -->
+    <rect x="408" y="14" width="620" height="292" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.8"/>
+    <text x="424" y="38" font-size="13" font-weight="700" fill="#0f172a">对应关系与枚举语义</text>
+    <rect x="424" y="48" width="588" height="26" fill="#e2e8f0"/>
+    <g font-size="11.5" font-weight="700" fill="#334155">
+      <text x="434" y="66">XML 标签</text>
+      <text x="560" y="66">Excel 列</text>
+      <text x="790" y="66">枚举 → 取值</text>
+    </g>
+    <g font-size="11.5" fill="#334155">
+      <text x="434" y="94" font-family="Consolas,monospace">PinIndex@Value</text>
+      <text x="560" y="94">A 列「PIN #」</text>
+      <text x="790" y="94" fill="#1d4ed8" font-weight="700">对应键（按引脚号配对）</text>
+
+      <text x="434" y="120" font-family="Consolas,monospace">Function@Name</text>
+      <text x="560" y="120">G 列「Schematic Function」</text>
+      <text x="790" y="120">原理图功能名</text>
+
+      <text x="434" y="146" font-family="Consolas,monospace">Pull@Value</text>
+      <text x="560" y="146">H 列「Output PIN 设定类型」</text>
+      <text x="790" y="146">0=Pull Up 1=Pull Down 2=No Pull</text>
+      <text x="790" y="162">3=Pull Up&amp;Down 4=Not Required</text>
+
+      <text x="434" y="188" font-family="Consolas,monospace">DriverCap@Value</text>
+      <text x="560" y="188">I 列「Driver Cap(驱动能力)」</text>
+      <text x="790" y="188">0=4mA 1=8mA 2=12mA 3=16mA</text>
+
+      <text x="434" y="214" font-family="Consolas,monospace">Direction@Value</text>
+      <text x="560" y="214">J 列「GPIO  TYPE(输入输出类别)」</text>
+      <text x="790" y="214">0=Input 1=Output 2/3=NA</text>
+
+      <text x="434" y="240" font-family="Consolas,monospace">DefaultLevel@Value</text>
+      <text x="560" y="240">K 列「HW Initial」</text>
+      <text x="790" y="240">0=Low 1=High 2/3=NA</text>
+    </g>
+    <rect x="424" y="256" width="588" height="38" rx="7" fill="#f0fdf4" stroke="#bbf7d0"/>
+    <text x="438" y="272" font-size="11.5" fill="#14532d">取值比较<b>忽略大小写差异</b>：Excel「OutPut」与 XML「Output」判为一致</text>
+    <text x="438" y="288" font-size="11.5" fill="#166534">两侧都是「不适用」（NA / /）时不参与判定；XML 未定义的引脚默认不纳入核对</text>
+  </svg>
+  </div>
+  <figcaption><b>图 5-3　</b>HIVIEW 的 XML 与 Excel 对应关系：<code>PinIndex@Value</code> 作为对应键配对引脚，其余 5 个标签逐属性比对。</figcaption>
+
+  <div class="note warn">
+    <b>HIVIEW 暂不支持自动写回</b>
+    本系列只做<b>核对与报告</b>，不提供 XML 写回：差异需人工在 XML 中改完后重新核对。档案默认对 XML 未定义的引脚<b>不纳入核对</b>（<code>missing_action: skip</code>），需要按「缺失」报出时把档案改成 <code>report</code>。
+  </div>
 </section>
 
 <section id="s6">

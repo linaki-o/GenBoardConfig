@@ -1,0 +1,40 @@
+id: TPV_NT68290_715GG458_M0B_AOC_MCU_ntk_aa8e4f30
+name: TPV NT68290 715GG458 M0B AOC MCU
+series: ntk
+fingerprint_exact: 323f8520fab6c46f
+fingerprint_set: aa8e4f30c43aff94
+sheet_hint: 'NT68290 '
+header_row_hint: 1
+columns_exact:
+  1: bom_ref
+  5: net_name
+  6: io_type
+  7: pin_name
+  8: gpio_type
+  10: power_on
+header_to_field:
+  pinl no.: bom_ref
+  user define: net_name
+  user set structure: io_type
+  gpio state define: pin_name
+  in/out: gpio_type
+  user define initial state: power_on
+filter_field: gpio_type
+filter_values:
+- Output
+- Input
+na_values:
+- X
+- x
+- I
+- NC
+value_map:
+  direction:
+    Input: IN
+    Output: OUT
+  io_type:
+    Open Drain: LOW
+    Push pull: HIGH
+  power_on:
+    High: HIGH
+    Low: LOW

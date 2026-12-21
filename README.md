@@ -7,9 +7,9 @@
 
 ---
 
-## 1. 真实场景（NTK + RTK 双系列已支持）
+## 1. 真实场景（NTK / RTK / HIVIEW 三系列已支持）
 
-界面在「设置 → 项目系列」可切换 **NTK / RTK**（默认按板级配置文件特征自动识别）。
+界面在「设置 → 项目系列」可切换 **NTK / RTK / HIVIEW**（默认按板级配置文件特征自动识别）。
 
 ### 1.1 NTK 系列（Novatek，端口位表）
 
@@ -43,12 +43,61 @@
 RTK 核的是「引脚被复用成了哪个功能、什么电气属性」，分五层：
 L0 行筛选（G 列非空 → 58 行）→ L1 电气属性（`GPI`/`GPO_PP`/`GPO_OD` 与 G/H 列比对）
 → L2 功能名（专用功能名与 Excel (App) 名不一致 → **交大模型**判定等效，输入含 **D 列「Description/ Function」**与 **H 列「Output PIN 设定类型」**；Excel 未标 (App) 的行不判功能名）
-→ L3 存在性（`.h` 无该网络名 → **不核对**）→ L4 噪声（模板占位符/`(SPI)` 等 → 跳过）。
+→ L3 存在性（**按 Excel「PIN #」引脚号**找 `.h` 的引脚；找不到 → **不核对**）→ L4 噪声（模板占位符/`(SPI)` 等 → 跳过）。
 
-实测（58 行）：**25 一致 / 6 不一致 / 2 歧义（待模型或人工）/ 25 不适用**。
-6 处不一致可自动改写，只替换 `#define` 右值后缀，排版不变；复检「修复 12 / 剩余 0 / 新增 0」。
+> **为什么存在性按引脚号而不是网络名**：`.h` 的 `// Function :` 注释语义**随板而异** —— 旧板记原理图网络名，新板（`RTK_NEW_NEW`）记芯片内部功能名。按网络名匹配在新板上会整片漏判（`PMIC EN` 在 `.h` 里对应的是引脚 `A5` 的 `PD_EN_1` 复用块）。引脚号是物理事实，名称匹配仅作回退。
+
+> **OFF_REGION 写法**：Realtek 会把「该引脚在 off 区域的功能」写成 `#define _PIN_E18_OFF_REGION (_PIN_E18_EDPTX_HPD_ORG_3)` —— 宏名带 `_OFF_REGION` 后缀而右值不带。解析器按「去掉后缀的宏名」计算右值前缀，因此这类区块**照常参与核对**，其引脚标识不含后缀。
+
+实测：
+
+| 样例 | Sheet | 参与 | 一致 | 不一致 | 歧义 | 不适用 | 其中「未定义」 |
+|---|---|---|---|---|---|---|---|
+| `samples/RTK` | `HSI`（内置规则） | 58 | 35 | 2 | 6 | 15 | 4 |
+| `samples/RTK_NEW` | `HSI`（内置规则） | 46 | 27 | 9 | 4 | 6 | 6 |
+| `samples/RTK_NEW_NEW` | `HSI List`（表结构模板） | 63 | 44 | 8 | 10 | 1 | 0 |
+
+> **双向引脚**：G 列 `I/O: Bi-direction` 等价于 `OUT|IN` —— 该引脚既可作输入也可作输出，`GPI` 与 `GPO_*` 都算方向正确；H 列「Output PIN 设定类型」只在引脚被用作**输出**时生效，用来区分推挽 / 开漏。档案写法：`expected_gpio: {"I/O": "GPI|GPO_PP|GPO_OD"}` + `bidirectional_gpio: ["I/O"]`。
+
+剩余的「未定义」行全部是评审结论里列明「不在本文件核对」的项：`XI`/`XO`（晶振专用功能域）、`RESETB`/`REXT`（其它配置域）、`CLK (SPI)` 等 SPI 专用功能域、`AJ19_FUNCTION` 等 Excel 模板占位符。
 
 完整规则见 **[docs/comparison_rules.md](docs/comparison_rules.md)** 与 **[docs/comparison_rules_rtk.md](docs/comparison_rules_rtk.md)**。
+
+### 1.3 HIVIEW 系列（XML 引脚配置）
+
+- `samples/HIVIEW/Hardware_Software_Interface_24B2N2100F_20260303.xlsx` → 同样是 **HSI** Sheet（表头第 5 行）
+- `samples/HIVIEW/hv_cal_Pinshare_24B2N2100F_lk.xml` → 核对目标是 **XML 引脚配置**：
+
+```xml
+<Chip Name="HT6315A" PinType="881A1H">
+  <PinIndex Value="7">                          ← ★ 对应 Excel「PIN #」列
+    <Function Value="1" Name="STBY_GPIO14" />   ← 对应 Excel「Schematic Function」列
+    <Pull Value="1" />                          ← 对应 Excel「Output PIN 设定类型」列
+    <DriverCap Value="0" />                     ← 对应 Excel「Driver Cap(驱动能力)」列
+    <Direction Value="1" />                     ← 对应 Excel「GPIO  TYPE(输入输出类别)」列
+    <DefaultLevel Value="0" />                  ← 对应 Excel「HW Initial」列
+  </PinIndex>
+</Chip>
+```
+
+对应关系与枚举语义：
+
+| XML 标签 | Excel 列 | 枚举 → 取值 |
+|---|---|---|
+| `PinIndex@Value` | **A 列**「PIN #」 | 对应键（按引脚号配对） |
+| `Function@Name` | **G 列**「Schematic Function」 | 原理图功能名 |
+| `Pull@Value` | **H 列**「Output PIN 设定类型」 | 0=Pull Up、1=Pull Down、2=No Pull、3=Pull Up&Down、4=Not Required |
+| `DriverCap@Value` | **I 列**「Driver Cap(驱动能力)」 | 0=4mA、1=8mA、2=12mA、3=16mA |
+| `Direction@Value` | **J 列**「GPIO  TYPE(输入输出类别)」 | 0=Input、1=Output、2/3=NA |
+| `DefaultLevel@Value` | **K 列**「HW Initial」 | 0=Low、1=High、2/3=NA |
+
+- 取值比较**忽略大小写差异**（Excel「OutPut」与 XML「Output」判为一致）。
+- 两侧都是「不适用」（`NA` / `/`）时不参与判定。
+- XML 未定义的引脚按档案默认**不纳入核对**（`missing_action: skip`，可在档案里改为 `report` 判为「缺失」）。
+- 章节标题行（合并单元格、非数字引脚号）自动跳过。
+- ⚠ **HIVIEW 目前只做核对与报告，不支持自动写回 XML** —— 差异需人工在 XML 中改完后重新核对。
+
+实测（样例 XML 覆盖 3 个引脚）：**3 一致 / 33 不适用**（其余 33 行 XML 未定义）。
 
 ### ⚠ 当前 NTK 样例的一个事实
 
@@ -216,21 +265,25 @@ graph LR
 
 ```
 config/
-  settings.yaml            模型、批量、阈值、项目系列(auto/ntk/rtk)
+  settings.yaml            模型、批量、阈值、项目系列(auto/ntk/rtk/hiview)
   column_mapping.yaml      通用列映射
   aliases.yaml             别名与等价值
   profiles/ntk.yaml        ★ NTK 档案：端口位表口径
   profiles/rtk.yaml        ★ RTK 档案：引脚复用表口径
+  profiles/hiview.yaml     ★ HIVIEW 档案：XML 引脚配置口径
   prompts/                 check_gpio.md / map_symbols.md / review_functions.md
 src/genboardconfig/
   domain/
     models.py              实体：Requirement/Entry/AttributeResult/ChangePlan
     profiles.py            档案加载与匹配
     hsi.py                 ★ HSI 逐属性比对引擎
+    hiview.py              ★ HIVIEW 逐属性比对引擎（XML）
     normalize.py matcher.py rules.py planner.py
   infra/
     excel/reader.py        档案驱动解析（表头探测·列语义·同字段多列取舍）
     cconfig/parser.py      ★ 宏组/位表/注释/条件编译解析 + 精确落点
+    cconfig/rtk_pinshare.py  ★ RTK 引脚复用区块解析
+    cconfig/hiview_xml.py    ★ HIVIEW XML 引脚配置解析
     llm/                   Provider 抽象、编排、Prompt 仓库、脱敏、Schema
     diff/ validate/ report/ secrets/
   app/                     用例编排（Check/Apply/Report）+ 服务工厂
@@ -238,7 +291,7 @@ src/genboardconfig/
 tools/                     样例生成、端到端冒烟、离屏截图、exe 打包
 packaging/                 run_gui.py（exe 入口，含 --selftest）+ genboardconfig.spec（PyInstaller 配置）
 tests/                     领域层/解析层/HSI 引擎单测
-samples/                   真实样例（Excel + BoardCfg.h）
+samples/                   真实样例（Excel + BoardCfg.h / PINSHARE.h / Pinshare.xml）
 docs/                      需求、架构、比对规则、截图
 ```
 
