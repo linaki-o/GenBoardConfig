@@ -313,6 +313,7 @@ class CompareView(QWidget):
 
         left_panel = self._panel("Excel 数据（HSI）", self.left)
         right_panel = self._panel("板级配置条目（BoardCfg）", self.right)
+        self.right_title = right_panel.findChild(QLabel)
         splitter.addWidget(left_panel)
         splitter.addWidget(right_panel)
         splitter.setStretchFactor(0, 4)
@@ -337,6 +338,31 @@ class CompareView(QWidget):
         layout.addWidget(table, 1)
         return panel
 
+    # ------------------------------------------------------------------
+    def _apply_series_labels(self, result: CheckResult) -> None:
+        """按系列调整右侧面板标题与范围选项（不同系列的板级配置形态不同）。"""
+        profile_id = str((result.extra or {}).get("profile") or "")
+        if profile_id == "hiview":
+            title = "板级配置条目（XML）"
+            scopes = [("仅核对相关的条目", "related"), ("全部条目", "all")]
+        else:
+            title = "板级配置条目（BoardCfg）"
+            scopes = [
+                ("仅核对相关的位表单元", "related"),
+                ("全部位表单元（PORT_*_DEFAULT_*）", "bit"),
+                ("全部条目", "all"),
+            ]
+        if self.right_title is not None:
+            self.right_title.setText(title)
+        current = self.scope_combo.currentData()
+        self.scope_combo.blockSignals(True)
+        self.scope_combo.clear()
+        for label, data in scopes:
+            self.scope_combo.addItem(label, data)
+        idx = self.scope_combo.findData(current)
+        self.scope_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.scope_combo.blockSignals(False)
+
     def _update_legend(self) -> None:
         self.legend.setText(
             "<span style='background:%s;padding:1px 6px;border-radius:6px'>一致</span> "
@@ -354,6 +380,7 @@ class CompareView(QWidget):
             self.right_model.set_entries([], {})
             return
 
+        self._apply_series_labels(result)
         self.left_model.set_result(result)
 
         entries = result.entries

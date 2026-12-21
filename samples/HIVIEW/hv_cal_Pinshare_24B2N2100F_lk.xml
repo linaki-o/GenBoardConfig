@@ -1,0 +1,25 @@
+﻿<?xml version="1.0" encoding="utf-8" standalone="yes"?>
+<!--@version 3.0.0.1 @date 2026-12-18 10:34:50-->
+<Chip Name="HT6315A" PinType="881A1H">
+  <PinIndex Value="1">
+    <Function Value="1" Name="STBY_GPIO29" />
+    <Pull Value="4" />
+    <DriverCap Value="0" />
+    <Direction Value="0" />
+    <DefaultLevel Value="3" />
+  </PinIndex>
+  <PinIndex Value="2">
+    <Function Value="1" Name="STBY_GPIO28" />
+    <Pull Value="4" />
+    <DriverCap Value="0" />
+    <Direction Value="0" />
+    <DefaultLevel Value="3" />
+  </PinIndex>
+  <PinIndex Value="7">
+    <Function Value="0" Name="STBY_GPIO14" />
+    <Pull Value="1" />
+    <DriverCap Value="0" />
+    <Direction Value="1" />
+    <DefaultLevel Value="0" />
+  </PinIndex>
+</Chip>

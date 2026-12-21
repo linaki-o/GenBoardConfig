@@ -1,0 +1,92 @@
+id: hiview
+name: HIVIEW 系列（XML 引脚配置核对）
+
+# 板级配置为 XML：<Chip><PinIndex Value="N"><Function Name="..."/><Pull Value="n"/>
+# <DriverCap Value="n"/><Direction Value="n"/><DefaultLevel Value="n"/></PinIndex></Chip>
+# 与 Excel 的对应关系：
+#   PinIndex@Value  ↔ PIN #            （对应键）
+#   Function@Name   ↔ Schematic Function
+#   Pull@Value      ↔ Output PIN 设定类型
+#   DriverCap@Value ↔ Driver Cap(驱动能力)
+#   Direction@Value ↔ GPIO  TYPE(输入输出类别)
+#   DefaultLevel@Value ↔ HW Initial
+# 取值比较忽略大小写差异。
+
+excel:
+  sheet: HSI
+  header_keywords:
+    - pin #
+    - schematic function
+    - output pin 设定类型
+    - driver cap
+    - gpio  type
+    - hw initial
+
+  # 列 → 字段（表头文本归一化后匹配）
+  # 「PIN #」既是对应键，也用于「引脚」列展示；「Schematic Function」即网络名
+  columns:
+    pin_name: ["pin #"]
+    net_name: ["schematic function"]
+    pull: ["output pin 设定类型", "output pin set type"]
+    driver_cap: ["driver cap", "驱动能力"]
+    direction: ["gpio  type", "gpio type"]
+    default_level: ["hw initial"]
+
+  # 一行 Excel 中待核对的属性
+  attributes:
+    - name: function_name
+      label: 原理图功能名
+      from: net_name
+      check: info
+    - name: pull
+      label: 输出类型（上下拉）
+      from: pull
+      check: info
+    - name: driver_cap
+      label: 驱动能力
+      from: driver_cap
+      check: info
+    - name: direction
+      label: 方向（输入输出类别）
+      from: direction
+      check: info
+    - name: default_level
+      label: 硬件默认电平
+      from: default_level
+      check: info
+
+  # 「不适用」占位值：不参与判定（仍显示原文）
+  na_values: ["NA", "N/A", "-", "--", "NONE", "NULL", "X", "/"]
+
+c_config:
+  kind: hiview_xml
+
+  # XML 中未定义该引脚时：skip=不纳入核对 / report=判为「缺失」
+  missing_action: skip
+
+  # 「PIN #」列的合法形态：不符合的行（章节标题、空行等）不纳入核对
+  pin_index_pattern: '^\d+$'
+
+  # XML 枚举值 → 可读文本（与 Excel 侧原文比较时忽略大小写）
+  xml_value_map:
+    pull:
+      "0": Pull Up
+      "1": Pull Down
+      "2": No Pull
+      "3": Pull Up&Down
+      "4": Not Required
+    driver_cap:
+      "0": 4mA
+      "1": 8mA
+      "2": 12mA
+      "3": 16mA
+    direction:
+      "0": Input
+      "1": Output
+      "2": NA
+      "3": NA
+    default_level:
+      "0": Low
+      "1": High
+      "2": NA
+      "3": NA

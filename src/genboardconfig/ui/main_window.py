@@ -58,7 +58,7 @@ from .schema_dialog import ExcelSchemaDialog
 from .workers import Worker
 
 EXCEL_FILTER = "Excel 文件 (*.xlsx *.xlsm);;所有文件 (*.*)"
-C_FILTER = "C 源文件 (*.c *.h);;所有文件 (*.*)"
+C_FILTER = "板级配置文件 (*.c *.h *.xml);;C 源文件 (*.c *.h);;XML 文件 (*.xml);;所有文件 (*.*)"
 
 # 黄金比例 φ ≈ 1.618，中部主表与右侧「条目详情」按此比例分配宽度
 GOLDEN_RATIO = (1 + 5**0.5) / 2
@@ -500,8 +500,15 @@ class MainWindow(QMainWindow):
         """按项目系列（设置项 / 板级配置特征）选择核对档案。"""
         series = (self.settings.get("check.series", "auto") or "auto").lower()
         c_path = self.c_edit.text()
+        detected = detect_series(c_path) if c_path else ""
         if series == "auto":
-            series = detect_series(c_path) if c_path else "ntk"
+            series = detected or "ntk"
+        elif detected and detected != series:
+            # 手动指定与文件特征不一致时给出提示，避免用错档案得到看似正常的错误结果
+            self._log(
+                f"提示：「设置 → 项目系列」指定为 {series.upper()}，"
+                f"但板级配置文件特征判定为 {detected.upper()}，已按设置执行"
+            )
         if series != self._series:
             self._series = series
             self._manual_schema = None

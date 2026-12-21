@@ -25,6 +25,7 @@ class EntryKind(str, enum.Enum):
     CALL_ARG = "call_arg"
     PORT_BIT = "port_bit"        # 端口位表中的单个位（BitsToByte 的一个实参）
     RTK_BLOCK = "rtk_block"      # RTK：引脚复用区块 _PIN_<PAD>(_PIN_<PAD>_<FUNC>)
+    HIVIEW_ATTR = "hiview_attr"  # HIVIEW：XML 引脚配置中的某个属性
     UNKNOWN = "unknown"
 
 

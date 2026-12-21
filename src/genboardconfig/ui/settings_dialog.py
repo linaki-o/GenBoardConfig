@@ -44,12 +44,14 @@ class SettingsDialog(QDialog):
         self.series_combo.addItem("自动检测（按板级配置文件特征）", "auto")
         self.series_combo.addItem("NTK 系列（Novatek 端口位表）", "ntk")
         self.series_combo.addItem("RTK 系列（Realtek 引脚复用表）", "rtk")
+        self.series_combo.addItem("HIVIEW 系列（XML 引脚配置）", "hiview")
         sidx = self.series_combo.findData(settings.get("check.series", "auto"))
         self.series_combo.setCurrentIndex(max(0, sidx))
         pform.addRow("项目系列", self.series_combo)
         pnote = QLabel(
             "NTK：核对 PORT_X_DEFAULT_OUT/DIR/PP 端口位表；"
-            "RTK：核对 #define _PIN_<PAD> (_PIN_<PAD>_<FUNC>) 引脚复用。"
+            "RTK：核对 #define _PIN_<PAD> (_PIN_<PAD>_<FUNC>) 引脚复用；"
+            "HIVIEW：核对 <PinIndex> 结构的 XML 引脚配置。"
         )
         pnote.setWordWrap(True)
         pnote.setStyleSheet("color:#64748b;font-size:11px;")

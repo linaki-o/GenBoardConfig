@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 
 from ..domain.excel_schema import ExcelSchema
+from ..domain.hiview import HiviewEngine
 from ..domain.hsi import HsiEngine, parse_chip_pin
 from ..domain.matcher import Matcher
 from ..domain.models import (
@@ -83,6 +84,8 @@ class CheckUseCase:
 
         if self.profile is not None and self._kind() == "rtk":
             results, engine = self._run_rtk(excel_result, c_result, report, use_llm)
+        elif self.profile is not None and self._kind() == "hiview":
+            results, engine = self._run_hiview(excel_result, c_result, report)
         elif self.profile is not None and self._kind() == "hsi":
             results, engine = self._run_profile(excel_result, c_result, report, use_llm)
             entries_by_id = {e.id: e for e in c_result.entries}
@@ -128,12 +131,14 @@ class CheckUseCase:
 
     # ------------------------------------------------------------------
     def _kind(self) -> str:
-        """核对模式：rtk（引脚复用表）/ hsi（端口位表）/ generic。"""
+        """核对模式：rtk（引脚复用表）/ hiview（XML 引脚配置）/ hsi（端口位表）/ generic。"""
         if self.profile is None:
             return "generic"
         kind = self.profile.c_cfg("kind")
         if kind == "pinshare":
             return "rtk"
+        if kind == "hiview_xml":
+            return "hiview"
         if any(spec.check != "none" for spec in self.profile.attributes):
             return "hsi"
         return "generic"
@@ -261,6 +266,30 @@ class CheckUseCase:
     def _plan_rtk(res) -> None:
         """RTK 行级修改建议：取属性级变更。"""
         aggregate_attribute_changes(res)
+
+    # ------------------------------------------------------------------
+    def _run_hiview(self, excel_result, c_result, report: ProgressFn):
+        """HIVIEW：XML 引脚配置核对（按 PIN # 对应，逐属性比对）。"""
+        assert self.profile is not None
+        report("按档案核对 XML 引脚配置 ...", 0.5)
+        engine = HiviewEngine(self.profile, c_result.entries)
+        results = engine.check(excel_result.requirements)
+        matched = sum(
+            1
+            for r in results
+            if r.status not in {CheckStatus.NOT_APPLICABLE.value}
+        )
+        report(f"核对完成：{matched}/{len(results)} 行纳入核对", 0.7)
+        if matched < len(results):
+            report(
+                f"提示：XML 共定义 {len(engine.by_pin)} 个引脚，"
+                f"Excel 中有 {len(results) - matched} 行未在 XML 中定义（按规则不纳入核对）",
+                0.72,
+            )
+        report("生成核对结论 ...", 0.95)
+        for res in results:
+            aggregate_attribute_changes(res)
+        return results, engine
 
     # ------------------------------------------------------------------
     def _run_profile(

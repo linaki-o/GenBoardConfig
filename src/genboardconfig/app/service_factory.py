@@ -49,7 +49,7 @@ def detect_profile(
     """选择核对档案。
 
     优先按**板级配置文件**识别系列：同一份 HSI 表可能被多个系列共用
-    （NTK / RTK 的目标 Sheet 都叫 HSI），只有板级配置能区分它们。
+    （NTK / RTK / HIVIEW 的目标 Sheet 都叫 HSI），只有板级配置能区分它们。
     没有板级配置时，退回按表头关键字命中数 + Sheet 名匹配。
     """
     if not profiles:
@@ -81,7 +81,8 @@ def detect_profile(
 
     scored: list[tuple[int, int, object]] = []
     for profile in profiles:
-        if not profile.excel_sheet:
+        # XML 档案只适用于 XML 板级配置，没有板级配置时不参与候选
+        if profile.c_cfg("kind") == "hiview_xml":
             continue
         hits = sum(1 for k in profile.header_keywords if norm_key(k) in texts)
         sheet_ok = (
@@ -133,7 +134,7 @@ def build_orchestrator(settings: Settings) -> LLMOrchestrator:
 
 
 # 系列 → 档案 id（保留旧档案名作为别名）
-SERIES_PROFILES = {"ntk": ("ntk", "hsi"), "rtk": ("rtk",)}
+SERIES_PROFILES = {"ntk": ("ntk", "hsi"), "rtk": ("rtk",), "hiview": ("hiview",)}
 
 # PINSHARE 区块特征：必须同时具备 `// Pinshare :` 注释与 `#define <宏> (<宏>_<功能>)`
 # （只用后者会误判：NTK 的 BoardCfg.h 里有 `#define AUDIO_OUT (LINE_OUT)` 这类普通宏）
@@ -149,7 +150,7 @@ RE_HIVIEW_XML = re.compile(r"<\s*PinIndex\b", re.I)
 
 
 def profile_for_series(settings: Settings, series: str) -> object | None:
-    """按项目系列取档案（ntk / rtk）。"""
+    """按项目系列取档案（ntk / rtk / hiview）。"""
     if not series or series == "auto":
         return None
     from ..domain.profiles import Profile
@@ -166,12 +167,16 @@ def detect_series(c_path: str | Path) -> str:
 
     - 含 ``PORT_<X>_DEFAULT_*`` 端口位表 → NTK
     - 含 PINSHARE 引脚复用区块 → RTK
+    - 含 ``<PinIndex ...>`` 的 XML → HIVIEW
 
     RTK 的判定不依赖 ``_PIN_`` 前缀：Realtek 两种命名都有
     ``// Pinshare :`` 注释，且都有 ``#define <宏> (<宏>_<功能>)`` 形式。
     """
+    path = Path(c_path)
+    if path.suffix.lower() == ".xml":
+        return "hiview"
     try:
-        head = Path(c_path).read_text(encoding="utf-8", errors="replace")[:400000]
+        head = path.read_text(encoding="utf-8", errors="replace")[:400000]
     except Exception:  # noqa: BLE001
         return "ntk"
     if RE_PINSHAARE_MARK.search(head) and RE_PINSHAARE_DEFINE.search(head):
@@ -185,6 +190,7 @@ def build_check_usecase(
     settings: Settings, profile: object | None = None
 ) -> CheckUseCase:
     from ..infra.cconfig.parser import CConfigParser
+    from ..infra.cconfig.hiview_xml import HiviewXmlParser
     from ..infra.cconfig.rtk_pinshare import RtkPinshareParser
     from ..infra.excel.reader import ExcelParser
 
@@ -194,8 +200,11 @@ def build_check_usecase(
         override = settings.get(f"profiles.{profile.id}.row_filter")
         if override:
             profile.apply_override(override)
-    if profile is not None and profile.c_cfg("kind") == "pinshare":
+    kind = profile.c_cfg("kind") if profile is not None else None
+    if kind == "pinshare":
         c_parser = RtkPinshareParser()
+    elif kind == "hiview_xml":
+        c_parser = HiviewXmlParser(profile)
     else:
         group_cfg = profile.c_cfg("group") if profile is not None else None
         table_cfg = profile.c_cfg("port_table") if profile is not None else None
