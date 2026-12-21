@@ -75,15 +75,14 @@ def main() -> int:
     build_excel(excel)
 
     settings = load_settings()
-    profile = detect_profile(str(excel), load_profiles(settings))
+    board_cfg = str(ROOT / "samples" / "NTK" / "BoardCfg.h")
+    profile = detect_profile(str(excel), load_profiles(settings), board_cfg)
     print(f"档案：{profile.id}（目标 Sheet：{profile.excel_sheet}）")
     print(f"行过滤：{profile.filter_field} ∈ {profile.filter_values}")
     print("-" * 96)
 
     usecase = build_check_usecase(settings, profile)
-    session = Session(
-        excel_path=str(excel), c_path=str(ROOT / "samples" / "NTK" / "BoardCfg.h")
-    )
+    session = Session(excel_path=str(excel), c_path=board_cfg)
     result = usecase.run(session, progress=lambda m, p: None, use_llm=True)
 
     stats = result.extra.get("filter_stats") or {}

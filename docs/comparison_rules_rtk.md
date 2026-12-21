@@ -76,8 +76,19 @@ typedef enum
 | `GPO_OD` | `OUT` | `Open-Drain Output` | 一致 |
 | `GPO_OD` | `OUT` | `Push-Pull Output` | **不一致**：期望推挽 |
 | `GPO_*` | `IN` | — | **不一致**：方向反了 |
+| `GPI` | `I/O: Bi-direction` | 任意 | **一致**：双向引脚可作输入 |
+| `GPO_PP` | `I/O: Bi-direction` | `Push-Pull Output` | 一致 |
+| `GPO_OD` | `I/O: Bi-direction` | `Open-Drain Output` | 一致 |
+| `GPO_OD` | `I/O: Bi-direction` | `Push-Pull Output` | **不一致**：期望推挽（输出侧） |
+| `GPO_PP` | `I/O: Bi-direction` | `Open-Drain Output` | **不一致**：期望开漏（输出侧） |
+| `GPO_*` | `I/O: Bi-direction` | （空 / NA） | 一致（输出侧未指定，推挽开漏均可） |
 | 专用功能 | 与该功能类别相符（如 `SCL`↔`*SCL*`、`SDA`↔`*SDA*`） | — | 一致（需功能→类别映射表） |
 | 专用功能 | 类别无法判定 | — | **歧义** → 交大模型 |
+
+> **双向引脚（`I/O: Bi-direction` ≡ `OUT|IN`）**：G 列写双向时，该引脚**既可作输入也可作输出**。
+> 因此 `GPI` 与 `GPO_*` 都是可接受的方向；H 列「Output PIN 设定类型」只在引脚**被用作输出**时
+> 生效，用于区分推挽 / 开漏。档案写法：`expected_gpio: {"I/O": "GPI|GPO_PP|GPO_OD"}` +
+> `bidirectional_gpio: ["I/O"]`。
 
 ### L2 功能名层（确定性 + 大模型）
 
@@ -116,15 +127,34 @@ typedef enum
 
 ### L3 存在性层
 
+**判定标准**：Excel 行的 **「PIN #」列（物理引脚号）** 能否在 `.h` 的引脚标识中找到
+（`_..._PIN_<id>` 宏名的末段，如 `A5` ↔ `_BGA4L_900_4D_LVDS_PIN_A5`、`C1` ↔ `_PIN_C1`）。
+
+之所以按**引脚号**而不是网络名：`.h` 的 `// Function :` 注释语义**随板而异** ——
+
+- 旧板（`samples/RTK`）记的是**原理图网络名**，对应 Excel 的 *Schematic Function* 列
+- 新板（`samples/RTK_NEW_NEW`）记的是**芯片内部功能名**，对应 Excel 的 *PIN Name* 列
+
+引脚号是物理事实，不受命名习惯影响；按网络名匹配在这类板上会整片漏判
+（`PMIC EN` 在 `.h` 里对应的是引脚 `A5` 的 `PD_EN_1` 复用块）。
+
+名称匹配（*Schematic Function* → *PIN Name*）仅作**回退**，用于没有「PIN #」列的表。
+
 | 情形 | 结论 |
 |---|---|
-| `.h` 中**没有**该网络名的 Function 区块 | **缺失 / 待确认**（23 行，见 §5 讨论） |
+| `.h` 中**没有**该引脚 | **缺失 / 待确认**（按 `missing_action` 处理，见 Q3） |
+| 该网络名只在 `_OFF_REGION` 区块中 | **算已定义** |
 | `.h` 中该 pad 存在但选中 `NC` | 未使用 |
 | `.h` 中该 pad 存在且已选中功能 | 进入 L1/L2 |
 
+> **OFF_REGION 写法**：Realtek 把「该引脚在 off 区域的功能」写成
+> `#define _PIN_E18_OFF_REGION (_PIN_E18_EDPTX_HPD_ORG_3)` —— 宏名带 `_OFF_REGION`
+> 后缀而右值不带。解析器按「去掉后缀的宏名」计算右值前缀，故这类区块照常参与核对，
+> 引脚标识不含后缀。
+
 ### L4 Excel 侧噪声过滤（建议）
 
-23 行「缺失」里有明显不是 GPIO 的行（SPI/ADC/AUDIO/LVDS/复位/按键）与 Excel 模板占位符
+「缺失」行里有明显不是 GPIO 的行（SPI/ADC/AUDIO/LVDS/复位/按键）与 Excel 模板占位符
 （`AJ19_FUNCTION` 等）。建议在 L0 阶段先剔除：
 
 - 网络名含 `FUNCTION` 或以 `_FUNCTION` 结尾 → **模板占位符，忽略**
@@ -182,24 +212,39 @@ typedef enum
 |---|---|---|---|
 | Q1 | 行过滤范围 | **含全部**（G 列非空：IN/OUT/SCL/SDA/ADC → 58 行） | `row_filter.values` |
 | Q2 | 通用 GPIO 实现专用功能 | **算一致但标注** | `RtkEngine._check_function_name`（备注「以通用 GPIO 实现」） |
-| Q3 | 23 行「缺失」 | **不进行核对**（标为不适用） | `missing_action: skip` |
+| Q3 | 「缺失」行 | **不进行核对**（标为不适用） | `missing_action: skip` |
+| Q3-1 | 存在性判定用哪个键 | **「PIN #」引脚号**（名称匹配仅回退） | `c_config.pad_match_field: bom_ref` |
 | Q4 | 上电电平 I/J/K 列 | **默认正确，当前不核对** | 档案中不列为核对属性 |
 | Q5 | 候选功能集 vs 枚举成员集 | **不核对** | 枚举成员仅作上下文展示 |
 | Q6 | 功能名等效关系 | **交模型**（置信度阈值 0.7） | `orchestrator.review_functions()` + `config/prompts/review_functions.md` |
 | Q7 | 写回目标 | **改 `#define _PIN_C1 (_PIN_C1_GPO_OD)` 的右值** | `RtkPinshareParser` 记录后缀的精确列区间 |
 | Q8 | 档案选择冲突 | **设置内增加 NTK/RTK 切换** | 设置页「项目系列」；自动模式按 C 侧文件特征识别 |
 
-### 实现后的实测结果（58 行参与）
+### 实现后的实测结果
 
-| 结论 | 数量 | 说明 |
-|---|---|---|
-| 一致 | **25** | 含 14 行「以通用 GPIO 实现专用功能」（已标注） |
-| **不一致** | **6** | 全部可自动改写：DP1_HOT_PLUG、LEDA、LEDG、USB_ON、USB_DET、DDR_PW_EN |
-| 歧义（需人工/模型） | **2** | AUX1_CHP、AUX1_CHN（模型置信度不足，保持歧义） |
-| 不适用（不核对） | **25** | 23 行 `.h` 中无该网络名 + 2 行 Excel 噪声 |
+> 下表是**按「PIN #」引脚号判定存在性**后的实测值（`tools/smoke_rtk.py`，真实模型后端）。
+> 不一致 / 歧义的条数取决于当次模型判定，逐次可能略有出入。
 
-写回与复检：6 项改动只替换 `#define` 右值的后缀（`_PIN_B3_GPI` → `_PIN_B3_GPO_OD`），
-排版与对齐完全保留；复检结果 **修复 12 / 剩余 0 / 新增 0**（12 = 6 行 × 2 个属性）。
+| 样例 | Sheet | 参与 | 一致 | 不一致 | 歧义 | 不适用 | 其中「未定义」 |
+|---|---|---|---|---|---|---|---|
+| `samples/RTK` | `HSI`（内置规则） | 58 | 35 | 2 | 6 | 15 | **4** |
+| `samples/RTK_NEW` | `HSI`（内置规则） | 46 | 24 | 9 | 4 | 9 | **6** |
+| `samples/RTK_NEW_NEW` | `HSI List`（表结构模板） | 63 | 23 | 3 | 10 | 27 | **0** |
+
+剩余的「未定义」行全部是评审结论里列明的**不在本文件核对**的项：
+`XI` / `XO`（晶振专用功能域）、`RESETB` / `REXT`（其它配置域）、
+`CLK (SPI)` / `SDIN (SPI)` / `SDOUT (SPI)` / `CE (SPI)`（SPI 专用功能域）、
+`AJ19_FUNCTION` / `AJ20_FUNCTION` / `AL30_FUNCTION`（Excel 模板占位符）。
+
+写回与复检：改动只替换 `#define` 右值的后缀（`_PIN_B3_GPI` → `_PIN_B3_GPO_OD`），
+排版与对齐完全保留；写回后自动执行结构校验与逐属性语义复检，失败即回滚。
+
+### 歧义行的来源
+
+歧义集中在**功能名等效**（L2）：`.h` 选中的专用功能名与 Excel 的 `(App)` 功能名不一致，
+或属专用功能域、电气类别无法从名称推断。例：
+`AUX1_CHP` ↔ `DPRX_AUX_P_1`、`DP_CHP` ↔ `DPRX_AUX_P_2`、`AUDIO_H_L` ↔ `AUDIO_HOUTL`。
+这类行交大模型判定等效，置信度不足时保持歧义。
 
 ### 补充规则（实现时确定）
 
@@ -214,7 +259,7 @@ typedef enum
 | 模块 | 位置 | 说明 |
 |---|---|---|
 | 档案 | `config/profiles/rtk.yaml` | Sheet=HSI、列映射、行过滤、值映射、类型词表、噪声规则 |
-| 解析器 | `infra/cconfig/rtk_pinshare.py` | 解析 158 个引脚复用区块；`#define` 右值（后缀）精确列区间 |
+| 解析器 | `infra/cconfig/rtk_pinshare.py` | 解析全部引脚复用区块（含 `_OFF_REGION` 写法）；`#define` 右值（后缀）精确列区间 |
 | 引擎 | `domain/rtk.py` | L0 行筛选 / L1 电气属性 / L2 功能名 / L3 存在性 / L4 噪声 |
 | 模型复核 | `infra/llm/orchestrator.py:review_functions()` + `config/prompts/review_functions.md` | 功能名等效关系 |
 | 系列选择 | `app/service_factory.py:detect_series()` + 设置页「项目系列」 | 自动按 C 侧文件特征识别，或手动指定 |

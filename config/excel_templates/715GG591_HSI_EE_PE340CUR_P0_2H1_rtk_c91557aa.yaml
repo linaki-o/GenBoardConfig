@@ -1,0 +1,46 @@
+id: 715GG591_HSI_EE_PE340CUR_P0_2H1_rtk_c91557aa
+name: 715GG591_HSI_EE -PE340CUR P0 2H1
+series: rtk
+fingerprint_exact: d6f7a8dff48ccbf5
+fingerprint_set: c91557aa8f636ebf
+sheet_hint: HSI List
+header_row_hint: 5
+columns_exact:
+  0: bom_ref
+  2: pin_name
+  3: description
+  5: net_name
+  6: gpio_type
+  7: io_type
+  8: power_on
+  9: power_saving
+  10: power_off
+  19: remark
+header_to_field:
+  'pin #': bom_ref
+  pin name: pin_name
+  description/ function: description
+  schematic function: net_name
+  gpio type(輸入輸出類别): gpio_type
+  output pin 設定類型: io_type
+  power on: power_on
+  power saving: power_saving
+  power off: power_off
+  check result remark: remark
+filter_field: gpio_type
+filter_values:
+- SDA
+- SCL
+- 'I/O: Bi-direction'
+- IN
+- OUT
+na_values:
+- NA
+value_map:
+  gpio_type:
+    'I/O: Bi-direction': I/O
+  io_type:
+    Open-Drain Output: GPO_OD
+    Push-Pull Output: GPO_PP
+    Open-Drain PWM: GPO_OD
+    Push-Pull PWM: GPO_PP

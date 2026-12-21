@@ -43,30 +43,60 @@ def load_profiles(settings: Settings) -> list:
     return profiles
 
 
-def detect_profile(excel_path: str | Path, profiles: list) -> object | None:
-    """按 Sheet 名（其次表头关键字）自动选择档案。"""
+def detect_profile(
+    excel_path: str | Path, profiles: list, c_path: str | Path | None = None
+) -> object | None:
+    """选择核对档案。
+
+    优先按**板级配置文件**识别系列：同一份 HSI 表可能被多个系列共用
+    （NTK / RTK 的目标 Sheet 都叫 HSI），只有板级配置能区分它们。
+    没有板级配置时，退回按表头关键字命中数 + Sheet 名匹配。
+    """
     if not profiles:
         return None
+    if c_path:
+        series = detect_series(c_path)
+        for candidate in SERIES_PROFILES.get(series, ()):
+            for profile in profiles:
+                if profile.id == candidate:
+                    return profile
     try:
         from openpyxl import load_workbook
+
+        from ..domain.normalize import clean_text, norm_key
 
         wb = load_workbook(Path(excel_path), read_only=True, data_only=True)
         try:
             sheet_names = list(wb.sheetnames)
+            texts: set[str] = set()
+            for name in sheet_names:
+                for row in wb[name].iter_rows(values_only=True):
+                    for value in row:
+                        if value is not None:
+                            texts.add(norm_key(clean_text(value)))
         finally:
             wb.close()
     except Exception:  # noqa: BLE001
         return None
+
+    scored: list[tuple[int, int, object]] = []
     for profile in profiles:
         if not profile.excel_sheet:
             continue
-        if profile.match_sheet(profile.excel_sheet) and profile.excel_sheet in sheet_names:
-            return profile
-    for name in sheet_names:
-        for profile in profiles:
-            if profile.excel_sheet and profile.excel_sheet.lower() == name.lower():
-                return profile
-    return None
+        hits = sum(1 for k in profile.header_keywords if norm_key(k) in texts)
+        sheet_ok = (
+            1
+            if (profile.excel_sheet and profile.excel_sheet.lower() in {s.lower() for s in sheet_names})
+            else 0
+        )
+        scored.append((hits, sheet_ok, profile))
+    if not scored:
+        return None
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    best_hits, best_sheet, best = scored[0]
+    if best_hits == 0 and best_sheet == 0:
+        return None
+    return best
 
 
 def build_provider(settings: Settings) -> LLMProvider:
@@ -113,6 +143,9 @@ RE_PINSHAARE_DEFINE = re.compile(
     r"\(\s*[A-Za-z_][A-Za-z0-9_]*_[A-Za-z0-9_]+\s*\)",
     re.M,
 )
+
+# HIVIEW 特征：<Chip ...> + <PinIndex Value="n"> 结构
+RE_HIVIEW_XML = re.compile(r"<\s*PinIndex\b", re.I)
 
 
 def profile_for_series(settings: Settings, series: str) -> object | None:

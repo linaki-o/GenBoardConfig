@@ -67,9 +67,10 @@ def main() -> int:
     print("档案模式:", win.result_model.profile_mode)
     print("状态卡:", win.stat_cards._buttons["match"].text().replace("\n", " "))
 
-    # 选中可修改行 → 预览
-    win._select_all_changeable()
-    win._preview_changes()
+    # 非破坏性预览：只生成 diff，不写回源文件
+    outcome = win.apply_usecase.preview(win.session)
+    win.preview = outcome
+    win.diff_view.set_diff(outcome.diff, outcome.message)
     print("Diff 行数:", len((win.preview.diff or "").splitlines()) if win.preview else 0)
 
     # 导出报告

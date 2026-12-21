@@ -32,9 +32,18 @@ RE_ELIF = re.compile(r"^\s*#\s*elif\s*\((.*)\)\s*$")
 RE_ELSE = re.compile(r"^\s*#\s*else\b")
 RE_ENDIF = re.compile(r"^\s*#\s*endif\b")
 
+# OFF_REGION 写法：宏名带该后缀，而右值相对「去掉后缀的宏名」：
+#   #define _PIN_E18_OFF_REGION (_PIN_E18_EDPTX_HPD_ORG_3)
+OFF_REGION_SUFFIX = "_OFF_REGION"
+
 
 def pad_of(macro: str) -> str:
-    """从宏名提取引脚标识：``_PIN_C1`` → ``C1``；``_LQFP216_..._PIN_201`` → ``201``。"""
+    """从宏名提取引脚标识：``_PIN_C1`` → ``C1``；``_LQFP216_..._PIN_201`` → ``201``。
+
+    OFF_REGION 的后缀已在上游剥掉，这里再兜一次底。
+    """
+    if macro.endswith(OFF_REGION_SUFFIX):
+        macro = macro[: -len(OFF_REGION_SUFFIX)]
     idx = macro.rfind("_PIN_")
     return macro[idx + len("_PIN_"):] if idx >= 0 else macro
 
@@ -44,6 +53,7 @@ class PinshareDefine:
     """一条 ``#define`` 候选（同一 pad 可能有多个条件编译分支）。"""
 
     macro: str = ""
+    base: str = ""
     symbol: str = ""
     suffix: str = ""
     line: int = 0
@@ -90,7 +100,7 @@ class PinshareBlock:
             return
         chosen = next((d for d in self.defines if not d.condition), self.defines[0])
         self.macro_name = chosen.macro
-        self.pad = pad_of(chosen.macro)
+        self.pad = pad_of(chosen.base or chosen.macro)
         self.selected = chosen.suffix
         self.selected_symbol = chosen.symbol
         self.define_line = chosen.line
@@ -99,7 +109,7 @@ class PinshareBlock:
         self.value_len = chosen.value_len
         self.raw_text = chosen.raw_text
         self.condition = chosen.condition
-        self.members = list(self.members_by_macro.get(chosen.macro, []))
+        self.members = list(self.members_by_macro.get(chosen.base or chosen.macro, []))
 
 
 class RtkPinshareParser:
@@ -187,19 +197,24 @@ class RtkPinshareParser:
             m = RE_DEFINE.match(line)
             if m:
                 macro, symbol = m.group(1), m.group(2)
-                # 只有「宏名_功能名」形式的右值才是复用功能选择；
-                # _PIN_E18_OFF_REGION (_PIN_E18_xxx) 这类不是本宏的选择，跳过。
-                if not symbol.startswith(macro + "_"):
+                # OFF_REGION 写法的宏名带后缀而右值不带：
+                #   #define _PIN_E18_OFF_REGION (_PIN_E18_EDPTX_HPD_ORG_3)
+                # 右值是相对**去掉后缀的宏名**而言的，故按基准宏名判断前缀
+                base = macro
+                if base.endswith(OFF_REGION_SUFFIX):
+                    base = base[: -len(OFF_REGION_SUFFIX)]
+                if not base or not symbol.startswith(base + "_"):
                     continue
-                suffix = symbol[len(macro) + 1:]
+                suffix = symbol[len(base) + 1:]
                 current.add_define(
                     PinshareDefine(
                         macro=macro,
+                        base=base,
                         symbol=symbol,
                         suffix=suffix,
                         line=line_no,
                         col=m.start(1),
-                        value_col=m.start(2) + len(macro) + 1,
+                        value_col=m.start(2) + len(base) + 1,
                         value_len=len(suffix),
                         raw_text=line,
                         condition=" && ".join(c for c in conditions if c),
@@ -211,8 +226,8 @@ class RtkPinshareParser:
             if m:
                 member = m.group(1)
                 for item in current.defines:
-                    if member.startswith(item.macro + "_"):
-                        current.add_member(item.macro, member[len(item.macro) + 1:])
+                    if member.startswith(item.base + "_"):
+                        current.add_member(item.base, member[len(item.base) + 1:])
                         break
 
         for block in blocks:

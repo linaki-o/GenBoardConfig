@@ -56,16 +56,27 @@ class RtkEngine:
 
     def __post_init__(self) -> None:
         self.by_function: dict[str, ConfigEntry] = {}
+        self.by_pad: dict[str, list[ConfigEntry]] = {}
         for entry in self.entries:
             if entry.kind != EntryKind.RTK_BLOCK:
                 continue
             key = norm_text(entry.function)
             if key:
                 self.by_function.setdefault(key, entry)
+            pad = (entry.group or "").strip().upper()
+            if pad:
+                self.by_pad.setdefault(pad, []).append(entry)
         cfg = self.profile.c_config or {}
         self.generic_gpio = {str(v).upper() for v in (cfg.get("generic_gpio") or [])}
+        # 期望的通用 GPIO 类型；值可为「GPI|GPO_PP」这样的多选（双向引脚）
         self.expected_gpio = {
-            str(k).upper(): str(v).upper() for k, v in (cfg.get("expected_gpio") or {}).items()
+            str(k).upper(): {
+                part.strip() for part in str(v).upper().split("|") if part.strip()
+            }
+            for k, v in (cfg.get("expected_gpio") or {}).items()
+        }
+        self.bidirectional_gpio = {
+            str(v).upper() for v in (cfg.get("bidirectional_gpio") or [])
         }
         self.expected_io = {
             str(k).upper(): str(v).upper() for k, v in (cfg.get("expected_io") or {}).items()
@@ -78,6 +89,8 @@ class RtkEngine:
             re.compile(p, re.IGNORECASE) for p in (cfg.get("skip_net_patterns") or [])
         ]
         self.missing_action = str(cfg.get("missing_action") or "skip")
+        # 「PIN #」列的字段名：其值与 .h 的引脚标识（_..._PIN_<id> 宏名末段）一一对应
+        self.pad_match_field = str(cfg.get("pad_match_field") or "")
         self.llm_equivalence = bool(cfg.get("llm_function_equivalence", True))
         self.llm_threshold = float(cfg.get("llm_confidence_threshold", 0.7))
         self.llm_description_field = str(cfg.get("llm_description_field") or "description")
@@ -104,7 +117,7 @@ class RtkEngine:
                 return result
 
         # L3 存在性
-        entry = self.by_function.get(norm_text(net))
+        entry, matched_by = self._find_entry(req, net)
         if entry is None:
             if self.missing_action == "skip":
                 result.status = CheckStatus.NOT_APPLICABLE
@@ -157,6 +170,8 @@ class RtkEngine:
         notes = f"{entry.owner} 复用功能 {selected}"
         if entry.function:
             notes += f"（网络名 {entry.function}）"
+        if matched_by:
+            notes += f"；按{matched_by}匹配"
         if diffs:
             notes += "；" + "；".join(diffs)
         elif not checkable:
@@ -168,6 +183,39 @@ class RtkEngine:
         return result
 
     # ------------------------------------------------------------------
+    def _find_entry(self, req: GPIORequirement, net: str):
+        """定位板级配置中的对应引脚，返回 (条目, 匹配方式)。
+
+        优先用**引脚号**（「PIN #」列）：它是物理引脚，与 .h 的引脚标识
+        （``_..._PIN_<id>`` 宏名末段）一一对应，不受命名习惯影响。
+
+        名称匹配只作回退，因为 ``// Function :`` 注释的语义**随板而异**：
+        旧板记原理图网络名（对应 Excel 的 Schematic Function 列），
+        新板记芯片内部功能名（对应 Excel 的 PIN Name 列）。
+
+        同一引脚可能有多个区块（常规 + ``_OFF_REGION``），此时优先取
+        名称与 Excel 对得上的那个。
+        """
+        name_keys = [norm_text(net), norm_text(req.pin_name_raw or "")]
+        name_keys = [k for k in name_keys if k]
+
+        if self.pad_match_field:
+            pad = (req.raw.get(self.pad_match_field) or "").strip().upper()
+            if pad:
+                blocks = self.by_pad.get(pad) or []
+                for key in name_keys:
+                    for item in blocks:
+                        if norm_text(item.function) == key:
+                            return item, f"引脚号 {pad}"
+                if blocks:
+                    return blocks[0], f"引脚号 {pad}"
+
+        for key in name_keys:
+            hit = self.by_function.get(key)
+            if hit is not None:
+                return hit, "名称"
+        return None, ""
+
     def _fill_skipped(self, result: MatchResult, req: GPIORequirement) -> None:
         for attr in req.attributes:
             result.attribute_results.append(
@@ -184,20 +232,55 @@ class RtkEngine:
                 )
             )
 
-    def _expected_gpio(self, req: GPIORequirement) -> tuple[str, str]:
-        """返回 (期望的通用 GPIO 类型, 期望来源说明)。"""
+    def _expected_gpio(self, req: GPIORequirement) -> tuple[set[str], str]:
+        """返回 (可接受的通用 GPIO 类型集合, 期望来源说明)。
+
+        双向引脚（``I/O: Bi-direction`` ≡ ``OUT|IN``）既可作输入也可作输出：
+        输入侧（``GPI``）始终可接受；输出侧若 Excel 给了 H 列「输出类型」，
+        则被收窄为该类型（推挽 / 开漏），否则两种输出都可接受。
+        """
         gpio_type = self._attr_norm(req, "gpio_type").upper()
         io_raw = self._attr_value(req, "io_type")
         io_norm = self._attr_norm(req, "io_type").upper()
+        alternatives = self.expected_gpio.get(gpio_type) or set()
+        if not alternatives:
+            return set(), ""
+
+        if gpio_type in self.bidirectional_gpio:
+            in_side = {a for a in alternatives if GENERIC_FAMILY.get(a) == "IN"}
+            out_side = {a for a in alternatives if GENERIC_FAMILY.get(a) == "OUT"}
+            narrowed = self._io_target(io_raw, io_norm)
+            why = f"双向引脚「{gpio_type}」（OUT|IN）"
+            if narrowed and narrowed in out_side:
+                out_side = {narrowed}
+                why += f"，输出侧由输出类型「{io_raw}」决定"
+            return in_side | out_side, why
+
         # 输出类型列只对输出类信号有效
         if gpio_type == "OUT" and io_raw:
-            if io_norm in self.generic_gpio:
-                return io_norm, f"由输出类型「{io_raw}」决定"
-            if io_raw.upper() in self.expected_io:
-                return self.expected_io[io_raw.upper()], f"由输出类型「{io_raw}」决定"
-        if gpio_type in self.expected_gpio:
-            return self.expected_gpio[gpio_type], f"由方向/类别「{gpio_type}」决定"
-        return "", ""
+            target = self._io_target(io_raw, io_norm)
+            if target:
+                return {target}, f"由输出类型「{io_raw}」决定"
+        return alternatives, f"由方向/类别「{gpio_type}」决定"
+
+    def _io_target(self, io_raw: str, io_norm: str) -> str:
+        """H 列「输出类型」→ 期望的通用 GPIO 类型。"""
+        if not io_raw:
+            return ""
+        if io_norm in self.generic_gpio:
+            return io_norm
+        return self.expected_io.get(io_raw.upper(), "")
+
+    @staticmethod
+    def _pick_target(targets: set[str], selected: str) -> str:
+        """在多个可接受目标里挑一个建议值：同家族优先，避免把方向改掉。"""
+        if not targets:
+            return ""
+        ordered = sorted(targets)
+        same_family = [
+            t for t in ordered if GENERIC_FAMILY.get(t) == GENERIC_FAMILY.get(selected)
+        ]
+        return (same_family or ordered)[0]
 
     def _attr_value(self, req: GPIORequirement, field_name: str) -> str:
         for attr in req.attributes:
@@ -230,8 +313,8 @@ class RtkEngine:
         label = "方向/类别"
 
         if selected in self.generic_gpio:
-            target, why = self._expected_gpio(req)
-            if not target:
+            targets, why = self._expected_gpio(req)
+            if not targets:
                 return AttributeResult(
                     name="elec_type",
                     label=label,
@@ -242,7 +325,7 @@ class RtkEngine:
                     confidence=0.5,
                     notes="Excel 未给出可判定的方向/输出类型",
                 )
-            if selected == target:
+            if selected in targets:
                 return AttributeResult(
                     name="elec_type",
                     label=label,
@@ -259,6 +342,7 @@ class RtkEngine:
                     ],
                     notes=f"{why}，配置为 {selected}",
                 )
+            target = self._pick_target(targets, selected)
             change = self._plan_gpio_change(entry, selected, target, req)
             return AttributeResult(
                 name="elec_type",
@@ -275,7 +359,9 @@ class RtkEngine:
                     )
                 ],
                 change=change,
-                notes=f"期望 {target}（{why}），配置为 {selected}",
+                notes=(
+                    f"期望 {' 或 '.join(sorted(targets))}（{why}），配置为 {selected}"
+                ),
             )
 
         # 专用功能
@@ -369,17 +455,28 @@ class RtkEngine:
                 else "Excel 未填输出类型（仅输出类信号需填）",
             )
         if gpio_type and gpio_type != "OUT":
-            return AttributeResult(
-                name="io_type",
-                label="输出类型",
-                expected=io_type,
-                normalized=io_norm,
-                actual=selected,
-                status=CheckStatus.NOT_APPLICABLE,
-                checkable=False,
-                confidence=0.6,
-                notes=f"该行方向为 {gpio_type}（非输出），输出类型列不适用",
+            # 双向引脚：配置为输出时，输出类型列适用；配置为输入时不适用
+            bidir_as_output = (
+                gpio_type in self.bidirectional_gpio
+                and GENERIC_FAMILY.get(selected) == "OUT"
             )
+            if not bidir_as_output:
+                note = (
+                    f"该引脚配置为输入（{gpio_type}），输出类型列不适用"
+                    if gpio_type in self.bidirectional_gpio
+                    else f"该行方向为 {gpio_type}（非输出），输出类型列不适用"
+                )
+                return AttributeResult(
+                    name="io_type",
+                    label="输出类型",
+                    expected=io_type,
+                    normalized=io_norm,
+                    actual=selected,
+                    status=CheckStatus.NOT_APPLICABLE,
+                    checkable=False,
+                    confidence=0.6,
+                    notes=note,
+                )
         if selected not in self.generic_gpio:
             return AttributeResult(
                 name="io_type",
@@ -525,7 +622,8 @@ class RtkEngine:
         why: str,
     ) -> ProposedChange:
         """专用功能 → 通用 GPIO 的切换影响硬件行为，仅给建议不自动改。"""
-        target, _ = self._expected_gpio(req)
+        targets, _ = self._expected_gpio(req)
+        target = self._pick_target(targets, selected)
         return ProposedChange(
             type=ChangeType.NONE,
             target="",

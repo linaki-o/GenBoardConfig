@@ -374,12 +374,16 @@ def test_parser_handles_new_style_macro_names():
     assert entry.members == ["GPI", "GPO_PP", "GPO_OD", "NC"]   # 成员为相对宏名的后缀
 
 
-def test_parser_skips_off_region_defines():
-    """`..._OFF_REGION (_..._NC)` 不是本宏的复用选择，应被跳过。"""
+def test_parser_includes_off_region_defines():
+    """`..._OFF_REGION (_..._NC)`：右值相对「去掉后缀的宏名」，应被正常解析。"""
     parser = RtkPinshareParser()
     result = parser.parse_text(NEW_SAMPLE)
-    assert not any(e.function == "NC" for e in result.entries)
-    assert all(e.value_raw != "NC" or e.owner.endswith("_PIN_201") for e in result.entries)
+    entry = next(e for e in result.entries if e.function == "NC")
+    # 右值后缀相对基准宏名（去掉 _OFF_REGION）计算
+    assert entry.value_raw == "NC"
+    assert entry.owner == "_LQFP216_3D_USB_DDRX1_LVDS_PIN_48_OFF_REGION"
+    assert entry.group == "48"          # 引脚标识不含 _OFF_REGION 后缀
+    assert entry.value_len == 2
 
 
 def test_parser_prefers_unconditional_branch():
@@ -441,7 +445,7 @@ def test_detect_series_on_real_samples():
 
 
 def test_rtk_bidirectional_io_row_does_not_crash():
-    """当所有属性均为 not_applicable (checkable=False) 时，不应触发 max() empty 错误。"""
+    """双向引脚（I/O: Bi-direction ≡ OUT|IN）应正常判定，且不触发 max() 空序列错误。"""
     from genboardconfig.domain.models import ExpectedAttribute, GPIORequirement
     from genboardconfig.domain.profiles import Profile
     from genboardconfig.domain.rtk import RtkEngine
@@ -484,4 +488,180 @@ def test_rtk_bidirectional_io_row_does_not_crash():
     )
     results = RtkEngine(profile, entries).check([req])
     assert len(results) == 1
-    assert results[0].status.value == "not_applicable"
+    # 双向引脚配置为推挽输出，与 Excel 的「I/O + Push-Pull」一致
+    assert results[0].status.value == "match"
+
+
+def _bidir_req(io_type: str, io_norm: str, checkable_io: bool = True):
+    from genboardconfig.domain.models import ExpectedAttribute, GPIORequirement
+
+    return GPIORequirement(
+        id="R1",
+        net_name="NET",
+        pin_name_raw="NET",
+        attributes=[
+            ExpectedAttribute(
+                name="elec_type",
+                label="方向/类别",
+                source_field="gpio_type",
+                value="I/O: Bi-direction",
+                normalized="I/O",
+                checkable=True,
+                check="rtk_electrical",
+            ),
+            ExpectedAttribute(
+                name="io_type",
+                label="输出类型",
+                source_field="io_type",
+                value=io_type,
+                normalized=io_norm,
+                checkable=checkable_io,
+                check="rtk_io_type",
+            ),
+        ],
+    )
+
+
+def _bidir_engine(selected: str):
+    from genboardconfig.domain.profiles import Profile
+    from genboardconfig.domain.rtk import RtkEngine
+    from genboardconfig.infra.cconfig.rtk_pinshare import RtkPinshareParser
+
+    profile = Profile.load(
+        Path(__file__).resolve().parents[1] / "config" / "profiles" / "rtk.yaml"
+    )
+    c_text = (
+        "// Function : NET\n"
+        f"#define _PIN_A1   (_PIN_A1_{selected})\n"
+    )
+    entries = RtkPinshareParser().parse_text(c_text).entries
+    return RtkEngine(profile, entries)
+
+
+def test_bidirectional_accepts_input():
+    """双向引脚配置为输入（GPI）→ 一致。"""
+    req = _bidir_req("Push-Pull Output", "GPO_PP")
+    result = _bidir_engine("GPI").check([req])[0]
+    elec = result.attribute("elec_type")
+    assert elec.status.value == "match"
+
+
+def test_bidirectional_accepts_matching_output():
+    """双向引脚配置为推挽输出（GPO_PP），Excel 也写 Push-Pull → 一致。"""
+    req = _bidir_req("Push-Pull Output", "GPO_PP")
+    result = _bidir_engine("GPO_PP").check([req])[0]
+    assert result.attribute("elec_type").status.value == "match"
+    assert result.attribute("io_type").status.value == "match"
+
+
+def test_bidirectional_detects_output_mismatch():
+    """双向引脚配置为开漏（GPO_OD），Excel 写 Push-Pull → 不一致，建议改 GPO_PP。"""
+    req = _bidir_req("Push-Pull Output", "GPO_PP")
+    result = _bidir_engine("GPO_OD").check([req])[0]
+    elec = result.attribute("elec_type")
+    assert elec.status.value == "mismatch"
+    assert elec.change is not None and elec.change.new_value == "GPO_PP"
+
+
+def test_bidirectional_without_output_type_allows_any_output():
+    """H 列未填时，双向引脚的两种输出都可接受。"""
+    req = _bidir_req("", "", checkable_io=False)
+    result = _bidir_engine("GPO_OD").check([req])[0]
+    assert result.attribute("elec_type").status.value == "match"
+
+
+def test_bidirectional_output_type_not_applicable_for_input():
+    """双向引脚配置为输入时，输出类型列不适用。"""
+    req = _bidir_req("Push-Pull Output", "GPO_PP")
+    result = _bidir_engine("GPI").check([req])[0]
+    io = result.attribute("io_type")
+    assert io.status.value == "not_applicable"
+    assert "输入" in io.notes
+
+
+# ---------------------------------------------------------------------------
+# 存在性判定：以「PIN #」引脚号为准，名称匹配只作回退
+# ---------------------------------------------------------------------------
+def _pad_profile():
+    from genboardconfig.domain.profiles import Profile
+
+    return Profile.load(
+        Path(__file__).resolve().parents[1] / "config" / "profiles" / "rtk.yaml"
+    )
+
+
+def test_existence_matched_by_pin_number():
+    """Excel「PIN #」= A5，.h 里引脚 A5 的 Function 注释是别的名字 → 仍应判定为已定义。
+
+    这正是新板（RTK_NEW_NEW）的情况：.h 的 // Function 注释记的是芯片内部
+    功能名，而 Excel 的 Schematic Function 列记的是原理图网络名。
+    """
+    from genboardconfig.domain.models import ExpectedAttribute, GPIORequirement
+    from genboardconfig.domain.rtk import RtkEngine
+    from genboardconfig.infra.cconfig.rtk_pinshare import RtkPinshareParser
+
+    c_text = (
+        "// Function : PD_EN_1\n"
+        "// Pinshare : 0x107F\n"
+        "#define _BGA4L_900_4D_LVDS_PIN_A5   (_BGA4L_900_4D_LVDS_PIN_A5_GPO_OD)\n"
+    )
+    entries = RtkPinshareParser().parse_text(c_text).entries
+    req = GPIORequirement(
+        id="R0001",
+        sheet="HSI List",
+        row_no=8,
+        net_name="PMIC EN",
+        pin_name_raw="PD_EN_1",
+        raw={"bom_ref": "A5"},
+        attributes=[
+            ExpectedAttribute(
+                name="elec_type",
+                label="方向/类别",
+                source_field="gpio_type",
+                value="I/O: Bi-direction",
+                normalized="I/O",
+                checkable=True,
+                check="rtk_electrical",
+            )
+        ],
+    )
+    result = RtkEngine(_pad_profile(), entries).check([req])[0]
+    # 找到了对应引脚（symbol 有值），且不是「未定义」
+    assert result.symbol == "_BGA4L_900_4D_LVDS_PIN_A5"
+    assert "未定义" not in result.notes
+    assert "按引脚号 A5匹配" in result.notes
+
+
+def test_existence_falls_back_to_name_when_no_pin_number():
+    """表里没有「PIN #」列时，回退到按名称匹配。"""
+    from genboardconfig.domain.models import GPIORequirement
+    from genboardconfig.domain.rtk import RtkEngine
+    from genboardconfig.infra.cconfig.rtk_pinshare import RtkPinshareParser
+
+    c_text = (
+        "// Function : HDMI2_HPD\n"
+        "#define _PIN_C1   (_PIN_C1_GPO_OD)\n"
+    )
+    entries = RtkPinshareParser().parse_text(c_text).entries
+    req = GPIORequirement(id="R0001", net_name="HDMI2_HPD", raw={})
+    result = RtkEngine(_pad_profile(), entries).check([req])[0]
+    assert result.symbol == "_PIN_C1"
+    assert "未定义" not in result.notes
+    assert "按名称匹配" in result.notes
+
+
+def test_existence_missing_when_neither_matches():
+    """两个键都查不到 → 按 missing_action 判「不适用」。"""
+    from genboardconfig.domain.models import GPIORequirement
+    from genboardconfig.domain.rtk import RtkEngine
+    from genboardconfig.infra.cconfig.rtk_pinshare import RtkPinshareParser
+
+    c_text = (
+        "// Function : HDMI2_HPD\n"
+        "#define _PIN_C1   (_PIN_C1_GPO_OD)\n"
+    )
+    entries = RtkPinshareParser().parse_text(c_text).entries
+    req = GPIORequirement(id="R0001", net_name="PMIC EN", raw={"bom_ref": "A5"})
+    result = RtkEngine(_pad_profile(), entries).check([req])[0]
+    assert result.status.value == "not_applicable"
+    assert "板级配置中未定义「PMIC EN」" in result.notes

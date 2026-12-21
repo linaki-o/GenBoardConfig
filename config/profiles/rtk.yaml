@@ -67,11 +67,21 @@ c_config:
   generic_gpio: [GPI, GPO_PP, GPO_OD]
 
   # Excel G 列 → 期望的通用 GPIO 类型（.h 选中通用 GPIO 时使用）
+  # 多个可接受值用 | 分隔（双向引脚既可作输入也可作输出）
   expected_gpio:
     IN: GPI
     OUT: GPO_PP          # 具体 PP/OD 由 H 列细化
     SCL: GPO_OD          # I2C 必须开漏
     SDA: GPO_OD
+    "I/O": "GPI|GPO_PP|GPO_OD"   # I/O: Bi-direction ≡ OUT|IN
+
+  # 双向引脚：既可作输入也可作输出（OUT|IN）
+  # 输出侧再由 H 列「Output PIN 设定类型」收窄；输入侧（GPI）始终可接受
+  bidirectional_gpio:
+    - "I/O"
+
+  # Excel I/O: Bi-direction 归一化后的取值
+  # （value_map.gpio_type 已把 "I/O" / "I/O: Bi-direction" / "IO" 统一映射到 "I/O"）
 
   # Excel H 列（输出类型）→ 期望的通用 GPIO 类型（覆盖 expected_gpio）
   expected_io:
@@ -96,8 +106,13 @@ c_config:
     - "KEY ADC"
     - "Headphone"
 
-  # .h 中无该网络名区块时 → 不核对（评审结论：23 行缺失不进行核对）
+  # .h 中无该网络名区块时 → 不核对（评审结论：缺失行不进行核对）
   missing_action: skip
+
+  # 「PIN #」列的字段名：其值与 .h 的引脚标识（_..._PIN_<id> 宏名末段）一一对应，
+  # 是最可靠的对应键。.h 的 // Function 注释语义随板而异（旧板记原理图网络名、
+  # 新板记芯片内部功能名），故名称匹配只作回退。
+  pad_match_field: bom_ref
 
   # 专用功能名与 Excel (App) 功能名不一致时 → 交大模型判定等效关系
   llm_function_equivalence: true

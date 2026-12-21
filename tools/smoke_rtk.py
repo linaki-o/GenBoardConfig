@@ -17,6 +17,7 @@ from genboardconfig.app.apply_usecase import ApplyUseCase  # noqa: E402
 from genboardconfig.app.context import Session  # noqa: E402
 from genboardconfig.app.service_factory import (  # noqa: E402
     build_check_usecase,
+    build_schema_resolver,
     detect_series,
     profile_for_series,
 )
@@ -49,7 +50,17 @@ def main() -> int:
 
     uc = build_check_usecase(settings, profile)
     session = Session(excel_path=str(excel), c_path=str(cfile))
-    result = uc.run(session, progress=lambda m, p: None, use_llm=True)
+    # 与界面一致地解析表结构：Sheet 名与档案不一致时走模板 / 规则初猜
+    resolver = build_schema_resolver(settings, uc.orchestrator)
+    resolution = resolver.resolve(excel, profile, use_llm=False)
+    schema = resolution.schema
+    print(
+        f"表结构：Sheet={schema.sheet_name!r} 表头行={schema.header_row} "
+        f"来源={schema.source}"
+    )
+    result = uc.run(
+        session, progress=lambda m, p: None, use_llm=True, schema=schema
+    )
 
     print(f"Excel 行数 {result.summary.excel_rows}   状态分布 {result.summary.counts}")
     print(f"模型调用 {result.llm_calls} 次")

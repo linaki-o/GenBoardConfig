@@ -30,7 +30,7 @@ def main() -> int:
     excel = sorted((ROOT / "samples" / "NTK").glob("*.xlsx"))[0]
     cfile = ROOT / "samples" / "NTK" / "BoardCfg.h"
 
-    profile = detect_profile(str(excel), load_profiles(settings))
+    profile = detect_profile(str(excel), load_profiles(settings), str(cfile))
     usecase = build_check_usecase(settings, profile)
     session = Session(excel_path=str(excel), c_path=str(cfile))
     result = usecase.run(session, progress=lambda m, p: None, use_llm=True)

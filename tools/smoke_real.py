@@ -41,7 +41,7 @@ def main() -> int:
 
     settings = load_settings()
     profiles = load_profiles(settings)
-    profile = detect_profile(excel, profiles)
+    profile = detect_profile(excel, profiles, cfile)
     print(f"Excel：{excel_src.name}")
     print(f"C 配置：{c_src.name}")
     print(f"档案：{profile.id if profile else '无（通用模式）'}")

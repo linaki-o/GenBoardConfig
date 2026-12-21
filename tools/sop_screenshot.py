@@ -106,9 +106,10 @@ def main() -> int:
     app.processEvents()
     _shot(win, "01_main_detail.png")
 
-    # —— 2) 差异预览 ——
-    win._select_all_changeable()
-    win._preview_changes()
+    # —— 2) 差异预览（非破坏性，只生成 diff 不写回）——
+    outcome = win.apply_usecase.preview(win.session)
+    win.preview = outcome
+    win.diff_view.set_diff(outcome.diff, outcome.message)
     win.tabs.setCurrentIndex(1)
     app.processEvents()
     _shot(win, "02_diff_preview.png")

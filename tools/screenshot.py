@@ -66,7 +66,10 @@ def main() -> int:
     )
     win._on_check_done(result)
     if win._mismatch_results():
-        win._preview_changes()
+        # 非破坏性预览：只生成 diff，不写回源文件
+        outcome = win.apply_usecase.preview(win.session)
+        win.preview = outcome
+        win.diff_view.set_diff(outcome.diff, outcome.message)
 
     def grab():
         win.tabs.setCurrentIndex(2)
