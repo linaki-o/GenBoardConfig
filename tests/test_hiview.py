@@ -296,7 +296,8 @@ def test_builtin_schema_matches_six_rules_without_llm():
     res = resolver.resolve(excel, profile, use_llm=False, prefer_llm_when_not_builtin=True)
 
     assert res.schema.source == "builtin"
-    assert res.needs_confirmation is False
+    # 内置规则命中后同样弹出列映射确认，确保用户可核查映射
+    assert res.needs_confirmation is True
     # 列号 → 字段：A=PIN #、G=Schematic Function、H=Output PIN、I=Driver Cap、
     #           J=GPIO TYPE、K=HW Initial
     assert res.schema.columns == {

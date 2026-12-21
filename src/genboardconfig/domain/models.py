@@ -25,6 +25,7 @@ class EntryKind(str, enum.Enum):
     CALL_ARG = "call_arg"
     PORT_BIT = "port_bit"        # 端口位表中的单个位（BitsToByte 的一个实参）
     RTK_BLOCK = "rtk_block"      # RTK：引脚复用区块 _PIN_<PAD>(_PIN_<PAD>_<FUNC>)
+    ESWIN_BLOCK = "eswin_block"  # ESWIN：引脚功能区块 PIN_CFG_<n> = E_PIN_CFG_<n>_<FUNC>
     HIVIEW_ATTR = "hiview_attr"  # HIVIEW：XML 引脚配置中的某个属性
     UNKNOWN = "unknown"
 
@@ -52,6 +53,23 @@ STATUS_LABELS: dict[str, str] = {
     CheckStatus.NOT_APPLICABLE: "不适用",
     CheckStatus.UNRESOLVED: "未解析",
 }
+
+MISSING_SOURCE_LABELS = {
+    "hsi": "HSI 缺失信息",
+    "code": "Code 缺失信息",
+}
+
+
+def status_label(
+    status: CheckStatus | str, missing_source: str = "", display_label: str = ""
+) -> str:
+    """状态显示文本；优先使用显式展示文案（如 NC跳过），其次按缺失来源细分。"""
+    if display_label:
+        return display_label
+    value = getattr(status, "value", status)
+    if value == CheckStatus.MISSING.value:
+        return MISSING_SOURCE_LABELS.get(missing_source, STATUS_LABELS[CheckStatus.MISSING])
+    return STATUS_LABELS.get(value, value)
 
 
 class GPIORequirement(BaseModel):
@@ -158,6 +176,8 @@ class MatchResult(BaseModel):
     source: Source = Source.DETERMINISTIC
     notes: str = ""
     candidate_count: int = 0
+    missing_source: str = ""        # ESWIN 缺失来源：hsi | code；非缺失为空
+    display_label: str = ""         # 显式状态展示文案（如「NC跳过」），为空走默认映射
     # —— 档案模式：逐属性结论 ——
     attribute_results: list["AttributeResult"] = Field(default_factory=list)
     symbol: str = ""                 # 定位用引脚，如 PC1

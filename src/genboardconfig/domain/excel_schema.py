@@ -50,6 +50,8 @@ class ExcelSchema:
     fingerprint: str = ""
     confidence: float = 1.0
     notes: str = ""
+    fallback: bool = False
+    fallback_note: str = ""
 
 
 @dataclass
@@ -188,6 +190,36 @@ def series_contract(profile: Profile | None) -> SeriesContract:
             attr_to_field={
                 "gpio_type": "gpio_type",
                 "elec_type": "gpio_type",
+                "io_type": "io_type",
+            },
+        )
+
+    if profile.c_cfg("kind") == "eswin_pinfunc" or profile.id.lower() == "eswin":
+        return SeriesContract(
+            series="eswin",
+            required_fields=["pin_name", "gpio_type"],
+            optional_fields=[
+                "net_name",
+                "io_type",
+                "description",
+                "bom_ref",
+                "remark",
+            ],
+            field_labels={
+                "pin_name": "芯片引脚 (PIN Name)",
+                "gpio_type": "方向/类别 (GPIO TYPE)",
+                "net_name": "原理图网络名 (Schematic Function)",
+                "io_type": "输出类型 (Output PIN)",
+                "description": "功能描述 (Description)",
+                "bom_ref": "封装脚位 (PIN #)",
+                "remark": "备注 (Remark)",
+            },
+            canonical_values={
+                "gpio_type": ["IN", "OUT", "I/O", "SCL", "SDA", "ADC"],
+                "io_type": ["GPIO_OD", "GPIO_PP"],
+            },
+            attr_to_field={
+                "gpio_type": "gpio_type",
                 "io_type": "io_type",
             },
         )

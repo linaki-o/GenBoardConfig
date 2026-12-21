@@ -11,6 +11,7 @@ import re
 from pathlib import Path
 
 from ..domain.excel_schema import ExcelSchema
+from ..domain.eswin import EswinEngine
 from ..domain.hiview import HiviewEngine
 from ..domain.hsi import HsiEngine, parse_chip_pin
 from ..domain.matcher import Matcher
@@ -22,6 +23,7 @@ from ..domain.models import (
     GPIORequirement,
     Source,
 )
+from ..domain.normalize import norm_key
 from ..domain.planner import Planner, aggregate_attribute_changes, recompute_status
 from ..domain.profiles import Profile
 from ..domain.rules import RuleEngine
@@ -84,6 +86,8 @@ class CheckUseCase:
 
         if self.profile is not None and self._kind() == "rtk":
             results, engine = self._run_rtk(excel_result, c_result, report, use_llm)
+        elif self.profile is not None and self._kind() == "eswin":
+            results, engine = self._run_eswin(excel_result, c_result, report, use_llm)
         elif self.profile is not None and self._kind() == "hiview":
             results, engine = self._run_hiview(excel_result, c_result, report)
         elif self.profile is not None and self._kind() == "hsi":
@@ -96,6 +100,9 @@ class CheckUseCase:
             engine = None
 
         summary = self._summarize(results, excel_result, c_result)
+        requirements = list(excel_result.requirements)
+        if engine is not None:
+            session.warnings.extend(getattr(engine, "warnings", []) or [])
         extra: dict = {"profile": self.profile.id if self.profile else "generic"}
         if excel_result.filter_stats:
             extra["filter_stats"] = excel_result.filter_stats
@@ -104,7 +111,7 @@ class CheckUseCase:
             if schema.template_id:
                 extra["template_id"] = schema.template_id
         check_result = CheckResult(
-            requirements=excel_result.requirements,
+            requirements=requirements,
             entries=c_result.entries,
             results=results,
             summary=summary,
@@ -131,12 +138,14 @@ class CheckUseCase:
 
     # ------------------------------------------------------------------
     def _kind(self) -> str:
-        """核对模式：rtk（引脚复用表）/ hiview（XML 引脚配置）/ hsi（端口位表）/ generic。"""
+        """核对模式：rtk（引脚复用表）/ eswin（引脚功能表）/ hiview（XML 引脚配置）/ hsi（端口位表）/ generic。"""
         if self.profile is None:
             return "generic"
         kind = self.profile.c_cfg("kind")
         if kind == "pinshare":
             return "rtk"
+        if kind == "eswin_pinfunc":
+            return "eswin"
         if kind == "hiview_xml":
             return "hiview"
         if any(spec.check != "none" for spec in self.profile.attributes):
@@ -172,42 +181,105 @@ class CheckUseCase:
             self._plan_rtk(res)
         return results, engine
 
+    def _run_eswin(
+        self, excel_result, c_result, report: ProgressFn, use_llm: bool
+    ):
+        """ESWIN：按 Excel 行及原顺序核对引脚功能表，只报告不写回。"""
+        assert self.profile is not None
+        report("按档案核对引脚功能表 ...", 0.5)
+        engine = EswinEngine(self.profile, c_result.entries)
+        results = engine.check(excel_result.requirements)
+        report(f"核对完成：{len(results)} 个 Excel 行", 0.7)
+
+        if use_llm and self.orchestrator is not None and engine.llm_matching:
+            items = engine.llm_items()
+            if items:
+                report(f"大模型兜底定位 {len(items)} 个引脚 ...", 0.75)
+                verdicts = self.orchestrator.match_pins(
+                    items, progress=lambda msg, p: report(msg, 0.75 + 0.15 * p)
+                )
+                for item in items:
+                    if item["entry_id"] not in verdicts:
+                        engine.append_note(
+                            item["entry_id"], self._llm_failure_note(item["entry_id"])
+                        )
+                engine.apply_llm_matches(verdicts, threshold=self._llm_threshold())
+                report("大模型定位完成", 0.92)
+        if use_llm and self.orchestrator is not None:
+            self._llm_function_review(results, excel_result.requirements, engine, report)
+
+        report("整理核对结论 ...", 0.95)
+        return results, engine
+
     def _llm_function_review(
         self, results, requirements, engine, report: ProgressFn
     ) -> None:
-        """功能名等效关系交大模型判定（评审结论 Q6）。"""
+        """RTK/ESWIN 功能名等效关系与电气方向交大模型复核。"""
         reqs = {r.id: r for r in requirements}
         items = []
         index = {}
         for res in results:
             attr = res.attribute("function_name")
-            if attr is None or attr.status != CheckStatus.AMBIGUOUS.value:
+            elec_attr = res.attribute("elec_type") or res.attribute("gpio_type")
+            header_fn = ""
+            if attr is not None and attr.status == CheckStatus.AMBIGUOUS.value:
+                target_attr = attr
+                excel_fn = attr.expected
+                header_fn = attr.actual
+            elif self._kind() == "eswin":
+                # ESWIN：除复用功能外，也将 GPIO_DIS/未知记号等歧义交模型结合注释复核；
+                # 通用 GPIO 的特殊类别（I/O、SCL、SDA、ADC）仍保留人工确认。
+                if (
+                    res.status != CheckStatus.AMBIGUOUS.value
+                    or elec_attr is None
+                    or elec_attr.status != CheckStatus.AMBIGUOUS.value
+                ):
+                    continue
+                target_attr = elec_attr
+                excel_fn = reqs[res.requirement_id].net_name or reqs[res.requirement_id].pin_name_raw if res.requirement_id in reqs else ""
+            elif elec_attr is not None and elec_attr.status == CheckStatus.AMBIGUOUS.value:
+                # 专用功能未标 (App) 但 L1 无法判定电气类别时，同样交模型复核
+                target_attr = elec_attr
+                excel_fn = ""
+                header_fn = elec_attr.actual
+            else:
                 continue
             req = reqs.get(res.requirement_id)
             entry = next(
-                (e for e in engine.entries if e.id == attr.evidence[0].entry_id),
+                (e for e in engine.entries if e.id == target_attr.evidence[0].entry_id),
                 None,
-            ) if attr.evidence else None
+            ) if target_attr.evidence else None
             if entry is None or req is None:
                 continue
+            if (
+                self._kind() == "eswin"
+                and target_attr.name != "function_name"
+                and engine._mode(engine._tokens(entry)) != "unknown"
+            ):
+                continue
+            if self._kind() == "eswin" and not header_fn:
+                header_fn = engine._selected_function(entry) or entry.value_normalized or entry.value_raw
             rid = res.requirement_id
-            items.append(
-                {
-                    "requirement_id": rid,
-                    "net_name": req.net_name or req.config_key,
-                    "excel_function": attr.expected,
-                    "header_function": attr.actual,
-                    "pad": entry.group,
-                    # 喂给模型的 GPIO 类别必须取 G 列，不能误传期望功能名
-                    "excel_gpio_type": engine.gpio_category(req),
-                    # Excel D 列「Description/ Function」：该引脚可复用的功能描述
-                    "excel_description": engine.description_of(req),
-                    # Excel H 列「Output PIN 设定类型」：开漏/推挽输出类别
-                    "excel_output_pin_type": engine.output_pin_type(req),
-                    "options": self._useful_options(entry.members),
-                }
-            )
-            index[rid] = attr
+            payload = {
+                "requirement_id": rid,
+                "net_name": req.net_name or req.config_key,
+                "excel_function": excel_fn,
+                "header_function": header_fn,
+                "pad": entry.group,
+                # 喂给模型的 GPIO 类别必须取 G 列，不能误传期望功能名
+                "excel_gpio_type": engine.gpio_category(req),
+                # Excel D 列「Description/ Function」：该引脚可复用的功能描述
+                "excel_description": engine.description_of(req),
+                # Excel H 列「Output PIN 设定类型」：开漏/推挽输出类别
+                "excel_output_pin_type": engine.output_pin_type(req),
+                "options": self._useful_options(entry.members),
+            }
+            if self._kind() == "eswin":
+                payload["excel_pin_name"] = req.pin_name_raw
+                payload["gpio_tokens"] = entry.value_normalized
+                payload["code_comment"] = entry.comment if entry.comment != entry.function else ""
+            items.append(payload)
+            index[rid] = target_attr
         if not items:
             return
         report(f"大模型复核 {len(items)} 条功能名等效关系 ...", 0.75)
@@ -232,31 +304,47 @@ class CheckUseCase:
                     f"——{reason}"
                 )
                 continue
-            attr.status = CheckStatus.MATCH if equivalent else CheckStatus.MISMATCH
-            attr.confidence = confidence
-            attr.source = Source.LLM
-            attr.notes += (
-                f"；模型判定：{'等效' if equivalent else '不等效'}"
-                f"（置信度 {confidence:.2f}）——{reason}"
-            )
-            # 电气方向结论同时用于解决该行「方向/类别」属性的歧义
-            if electrical is not None:
+            if attr.name == "function_name":
+                attr.status = CheckStatus.MATCH if equivalent else CheckStatus.MISMATCH
+                attr.confidence = confidence
+                attr.source = Source.LLM
+                attr.notes += (
+                    f"；模型判定：{'等效' if equivalent else '不等效'}"
+                    f"（置信度 {confidence:.2f}）——{reason}"
+                )
+                # 电气方向结论同时用于解决该行「方向/类别」属性的歧义
                 owner = res_by_id.get(rid)
-                elec_attr = owner.attribute("elec_type") if owner else None
+                elec_attr = (
+                    (owner.attribute("elec_type") or owner.attribute("gpio_type"))
+                    if owner
+                    else None
+                )
                 if elec_attr is not None and elec_attr.status == CheckStatus.AMBIGUOUS:
+                    elec_ok = electrical if electrical is not None else equivalent
                     elec_attr.status = (
-                        CheckStatus.MATCH if electrical else CheckStatus.MISMATCH
+                        CheckStatus.MATCH if elec_ok else CheckStatus.MISMATCH
                     )
                     elec_attr.confidence = confidence
                     elec_attr.source = Source.LLM
-                    elec_attr.llm_equivalent = electrical
+                    elec_attr.llm_equivalent = elec_ok
                     elec_attr.llm_confidence = confidence
                     elec_attr.llm_reason = electrical_reason or reason
                     elec_attr.notes += (
                         f"；模型判定电气方向"
-                        f"{'兼容' if electrical else '不兼容'}"
+                        f"{'兼容' if elec_ok else '不兼容'}"
                         f"（置信度 {confidence:.2f}）——{electrical_reason or reason}"
                     )
+            else:
+                # 仅对 L1 歧义属性（无 (App) 标记）做电气方向复核
+                elec_ok = electrical if electrical is not None else equivalent
+                attr.status = CheckStatus.MATCH if elec_ok else CheckStatus.MISMATCH
+                attr.confidence = confidence
+                attr.source = Source.LLM
+                attr.llm_equivalent = elec_ok
+                attr.notes += (
+                    f"；模型判定电气方向{'兼容' if elec_ok else '不兼容'}"
+                    f"（置信度 {confidence:.2f}）——{electrical_reason or reason}"
+                )
         # 模型复核后必须重算行状态，否则行状态仍是复核前的「歧义」
         for res in results:
             recompute_status(res)
@@ -471,7 +559,7 @@ class CheckUseCase:
 
         report("生成变更建议 ...", 0.95)
         for res in results:
-            self.planner.plan(res, entries_by_id)
+            res.proposed_change = self.planner.plan(res, entries_by_id)
         return results
 
     @staticmethod

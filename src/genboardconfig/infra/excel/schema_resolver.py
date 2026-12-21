@@ -317,10 +317,10 @@ def _find_unknown_values(
         vmap = _combined_value_map(schema, profile, attr_name, source_field)
         g_vmap = (
             _combined_value_map(schema, profile, "gpio_type", "gpio_type")
-            if (contract.series == "rtk" and attr_name == "io_type")
+            if (contract.series in {"rtk", "eswin"} and attr_name == "io_type")
             else {}
         )
-        g_col = field_to_col.get("gpio_type") if (contract.series == "rtk" and attr_name == "io_type") else None
+        g_col = field_to_col.get("gpio_type") if (contract.series in {"rtk", "eswin"} and attr_name == "io_type") else None
         seen: list[str] = []
         seen_lower: set[str] = set()
         for r in active_rows:
@@ -597,8 +597,11 @@ class ExcelSchemaResolver:
         if not unknown:
             return SchemaResolution(
                 schema=schema,
-                needs_confirmation=False,
-                reason=schema.notes,
+                needs_confirmation=True,
+                reason=f"{schema.notes}，请确认 Excel 列映射后再核对",
+                workbook_summary=self._build_summary(
+                    file_name, sheet_rows, s_name, schema.header_row
+                ),
             )
 
         summary = self._build_summary(file_name, sheet_rows, s_name, schema.header_row)

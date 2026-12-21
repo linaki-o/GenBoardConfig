@@ -1,0 +1,81 @@
+# ESWIN 系列档案：ESWIN PINFUNC 引脚功能表（PIN_CFG_<n> = E_PIN_CFG_<n>_<FUNC>）核对
+#
+# 与 NTK / RTK 的根本差异：
+#   NTK 核「端口位表 PORT_X_DEFAULT_OUT/DIR/PP」；RTK 核「引脚复用 _PIN_<PAD>(...)」；
+#   ESWIN 与 NTK/RTK 一样以 Excel 行为驱动——用 PIN Name 首项定位代码注释里的
+#   网络名（如 //TRST_N [STB_GPIO_004]），再核对方向/输出类型与代码生效的 GPIO 记号。
+# 详见 docs/comparison_rules_eswin.md
+id: eswin
+name: ESWIN 系列（ESWIN 引脚功能表核对）
+enabled: true
+
+excel:
+  sheet: HSI
+  header_keywords: ["pin name", "schematic function", "gpio type", "output pin"]
+
+  # 不做行过滤：每个 Excel 数据行都按原顺序生成核对结果
+  columns:
+    pin_name: ["pin name"]
+    net_name: ["schematic function"]
+    gpio_type: ["gpio type", "gpio  type"]
+    io_type: ["output pin"]
+    description: ["description/ function", "description"]
+    bom_ref: ["pin #"]
+    remark: ["check result remark", "remark"]
+
+  # 参与核对的属性
+  attributes:
+    - {name: gpio_type, label: 方向/类别, from: gpio_type, check: eswin_gpio}
+    - {name: io_type,   label: 输出类型,   from: io_type,   check: eswin_gpio}
+
+  value_map:
+    gpio_type:
+      IN: IN
+      OUT: OUT
+      "I/O": "I/O"
+      IO: "I/O"
+      "I/O: Bi-direction": "I/O"
+      BI-DIRECTION: "I/O"
+      SCL: SCL
+      SDA: SDA
+      ADC: ADC
+      ANALOG: ADC
+      PWM: OUT
+    io_type:
+      OPEN-DRAIN OUTPUT: GPIO_OD
+      OPEN DRAIN OUTPUT: GPIO_OD
+      OPEN-DRAIN: GPIO_OD
+      OPEN DRAIN: GPIO_OD
+      OPEN-DRAIN PWM: GPIO_OD
+      PUSH-PULL OUTPUT: GPIO_PP
+      PUSH PULL OUTPUT: GPIO_PP
+      PUSH-PULL: GPIO_PP
+      PUSH PULL: GPIO_PP
+      PUSH-PULL PWM: GPIO_PP
+
+  # 单元格为「不适用」占位值时不参与判定（仍显示原文）
+  na_values: ["NA", "N/A", "-", "--", "NONE", "NULL", "X"]
+
+c_config:
+  kind: eswin_pinfunc
+
+  # 代码里的 GPIO 记号：输入 / 输出（开漏、推挽）/ 未启用
+  gpio_input: GPIO_I
+  gpio_outputs: [GPIO_OD, GPIO_PP]
+  gpio_nc: GPIO_NC
+
+  # GPIO 记号 → 枚举成员后缀（仅用于给出修改建议，不自动写回）
+  gpio_member_suffix:
+    GPIO_I: GPI
+    GPIO_OD: GPO_OD
+    GPIO_PP: GPO_PP
+    GPIO_NC: GPO_NC
+
+  # 通用 GPIO 遇到这些类别时需人工确认；专用功能由 enum 名称与 GPIO_INPUT/OUTPUT_F 联合判定
+  confirm_types: ["I/O", SCL, SDA, ADC]
+
+  # C 列首项精确匹配不上时，交给大模型判断是否同一代码引脚
+  llm_pin_matching: true
+  llm_confidence_threshold: 0.7
+  # 兜底匹配时喂给模型的候选行上限
+  llm_candidate_limit: 10

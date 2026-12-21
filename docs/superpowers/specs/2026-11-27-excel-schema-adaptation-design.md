@@ -26,7 +26,7 @@
 ### Goals
 1. **结构解耦**：将「Excel 物理表结构 → 领域语义字段与规范值」抽象为独立的 `ExcelSchema` 适配层，与 C 侧校验规则分离。
 2. **四级解析优先级**：手动配置 > 本地模板缓存 > 内置规则快路径 > LLM 单次整表推断（离线时降级为规则初猜 + 手动确认）。
-3. **无感兼容**：现有标准 NTK / RTK 表格与全部单测、冒烟脚本行为零回归、零额外 LLM 调用、不弹窗。
+3. **映射可核查**：现有标准 NTK / RTK / ESWIN 表格不增加 LLM 调用；内置规则命中后也弹出映射确认，手动配置与已保存模板不重复弹窗。
 4. **首次确认 + 模板沉淀**：首次遇到新表结构（或关键列出现未知取值写法）时弹出确认窗口；用户确认并保存后，按结构指纹缓存至 `config/excel_templates/`，后续同类表格自动静默复用。
 5. **随时可手动调整**：顶部工具栏提供手动入口，平时随时可点开查看或修改当前表格的映射与取值转换。
 
@@ -143,7 +143,7 @@ flowchart TD
     M -- 否 --> T{命中 config/excel_templates<br/>且无未知关键取值?}
     T -- 是 --> OK
     T -- 否 --> B{内置 Profile 规则完整命中<br/>且无未知关键取值?}
-    B -- 是 --> OK
+    B -- 是 --> CONF
     B -- 否 --> L{use_llm 且模型可用?}
     L -- 是 --> LLM[提取轻量工作簿摘要<br/>调 1 次 LLM 推断 ExcelSchema]
     L -- 否 --> HEU[规则初猜生成候选 Schema]
@@ -159,7 +159,7 @@ flowchart TD
 2. `_locate_header()` 找到表头行（扫描前 20 行）且所有**必需字段**均已映射。
 3. 行过滤（含 NTK 的 `fallback` 回退机制）筛选出至少 1 行（或保持现有空表告警行为）。
 4. 对所有参与核对行中需要规范值的关键属性（非空且非 `na_values`），检查其原始值是否全部能被 `profile.value_map`（或规范值自身，大小写不敏感）识别。
-   - **全部识别** → 快路径通过，`needs_confirmation = False`。
+   - **全部识别** → 快路径通过，`needs_confirmation = True`，由用户确认列映射后再核对。
    - **存在未知值** → 收集 `unknown_values`，触发 LLM 补全取值映射 + 弹窗确认。
 
 **边界约定**（实施决策）：
@@ -218,7 +218,7 @@ flowchart TD
    - 若用户手动修改并确认，将该 `ExcelSchema` 暂存到当前 `MainWindow`（绑定 `(excel_path, series)`）；切换 Excel 文件或切换系列时自动清空。
 2. **「开始核对」的两阶段衔接**：
    - 在后台线程先执行 `resolve_excel_schema(...)`（包含查缓存、规则快路径、必要时的单次 LLM 推断）。
-   - 若 `resolution.needs_confirmation == False` → 直接无缝继续执行 `CheckUseCase.run(..., schema=resolution.schema)`，整个过程对用户无感知。
+   - 若 `resolution.needs_confirmation == False`（已手动确认或复用已保存模板）→ 直接执行 `CheckUseCase.run(..., schema=resolution.schema)`。
    - 若 `resolution.needs_confirmation == True` → 回到主线程弹出 `ExcelSchemaDialog`；用户调整确认后（若勾选「记住此表结构模板」则调用 `ExcelTemplateStore.save(...)`），再用确认后的 `ExcelSchema` 启动 `CheckUseCase.run(...)`；用户点取消则中止本次核对。
 3. **弹窗功能要点（`ui/schema_dialog.py`）**：
    - 顶部：来源标签（LLM 推断 / 模板缓存 / 规则初猜 / 手动）+ 触发原因提示 +「重新用 LLM 识别」按钮。

@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..domain.models import CheckResult, CheckStatus
+from ..domain.models import CheckResult, CheckStatus, status_label
 from .delegates import RowBorderDelegate
 
 C_BG = "#f1f5f9"
@@ -40,6 +40,8 @@ VERDICT_SEVERITY = {
     "未解析": 2,
     "需人工确认": 3,
     "缺失": 4,
+    "HSI 缺失信息": 4,
+    "Code 缺失信息": 4,
     "不一致": 5,
 }
 
@@ -140,18 +142,27 @@ class ExcelCompareModel(_HighlightModel):
                     cells.append(attr.expected or "-")
                     self._cell_bg[(i, col)] = QColor(C_NA_BG)
                     continue
-                same = attr.status == CheckStatus.MATCH.value
-                cells.append(attr.expected)
-                self._cell_bg[(i, col)] = QColor(C_OK_BG if same else C_BAD_BG)
-                self._cell_fg[(i, col)] = QColor(C_OK_FG if same else C_BAD_FG)
-                if not same:
+                if attr.status == CheckStatus.MATCH.value:
+                    bg, fg = C_OK_BG, C_OK_FG
+                elif attr.status in {CheckStatus.AMBIGUOUS.value, CheckStatus.UNRESOLVED.value}:
+                    bg, fg = C_LINK_BG, C_LINK_FG
                     self._bold.add((i, col))
-            status = res.status.value if res else "-"
+                else:
+                    bg, fg = C_BAD_BG, C_BAD_FG
+                    self._bold.add((i, col))
+                cells.append(attr.expected)
+                self._cell_bg[(i, col)] = QColor(bg)
+                self._cell_fg[(i, col)] = QColor(fg)
+            status = (
+                status_label(res.status, res.missing_source, res.display_label)
+                if res
+                else "-"
+            )
             cells.append(status)
             cells.append(res.notes if res else "")
             status_col = len(self._headers) - 2
             if res is not None:
-                if res.status == CheckStatus.MISMATCH.value:
+                if res.status in {CheckStatus.MISMATCH.value, CheckStatus.MISSING.value}:
                     self._cell_bg[(i, status_col)] = QColor(C_BAD_BG)
                     self._cell_fg[(i, status_col)] = QColor(C_BAD_FG)
                     self._bold.add((i, status_col))
@@ -403,11 +414,46 @@ class CompareView(QWidget):
                 if 0 <= idx < len(result.requirements)
                 else 0
             )
-            for attr in res.attribute_results:
-                targets = [ev.entry_id for ev in attr.evidence]
-                change = attr.change
-                if change is not None and change.target:
-                    targets.append(change.target)
+            if res.attribute_results:
+                for attr in res.attribute_results:
+                    targets = [ev.entry_id for ev in attr.evidence]
+                    change = attr.change
+                    if change is not None and change.target:
+                        targets.append(change.target)
+                    verdict = {
+                        "match": "一致",
+                        "mismatch": "不一致",
+                        "ambiguous": "需人工确认",
+                        "missing": "缺失",
+                        "unresolved": "未解析",
+                        "not_applicable": "不适用",
+                    }.get(attr.status.value, attr.status.value)
+                    if attr.status == CheckStatus.MISSING:
+                        verdict = status_label(attr.status, res.missing_source)
+                    severity = VERDICT_SEVERITY.get(verdict, 0)
+                    for eid in targets:
+                        if eid not in self._index_of:
+                            continue
+                        if eid not in seen:
+                            seen.add(eid)
+                            ordered_ids.append(eid)
+                        if eid not in ids:
+                            ids.append(eid)
+                        # 同一条目可能被多个属性引用（如方向/输出类型/功能名指向同一条
+                        # #define）→ 取最严重的结论，避免被后写的属性覆盖
+                        if severity >= entry_severity.get(eid, -1):
+                            entry_severity[eid] = severity
+                            entry_extra[eid] = {
+                                "expected": attr.expected or "-",
+                                "verdict": verdict,
+                            }
+                        # 锚点：条目属于哪个 Excel 行（第几组）
+                        entry_group[eid] = (excel_row, idx)
+            else:
+                # 通用模式回退：按行级 evidence / matched_entry_ids 关联
+                targets = [ev.entry_id for ev in res.evidence if ev.entry_id] + list(
+                    res.matched_entry_ids
+                )
                 verdict = {
                     "match": "一致",
                     "mismatch": "不一致",
@@ -415,7 +461,11 @@ class CompareView(QWidget):
                     "missing": "缺失",
                     "unresolved": "未解析",
                     "not_applicable": "不适用",
-                }.get(attr.status.value, attr.status.value)
+                }.get(res.status.value, res.status.value)
+                if res.display_label or res.status == CheckStatus.MISSING:
+                    verdict = status_label(
+                        res.status, res.missing_source, res.display_label
+                    )
                 severity = VERDICT_SEVERITY.get(verdict, 0)
                 for eid in targets:
                     if eid not in self._index_of:
@@ -425,15 +475,12 @@ class CompareView(QWidget):
                         ordered_ids.append(eid)
                     if eid not in ids:
                         ids.append(eid)
-                    # 同一条目可能被多个属性引用（如方向/输出类型/功能名指向同一条
-                    # #define）→ 取最严重的结论，避免被后写的属性覆盖
                     if severity >= entry_severity.get(eid, -1):
                         entry_severity[eid] = severity
                         entry_extra[eid] = {
-                            "expected": attr.expected or "-",
+                            "expected": res.expected_value or "-",
                             "verdict": verdict,
                         }
-                    # 锚点：条目属于哪个 Excel 行（第几组）
                     entry_group[eid] = (excel_row, idx)
             related_by_req[idx] = ids
         self._related_by_req = related_by_req
@@ -473,14 +520,22 @@ class CompareView(QWidget):
             r = index_of.get(eid)
             if r is None:
                 continue
-            bad = info.get("verdict") == "不一致"
-            cell_bg[(r, 4)] = QColor(C_BAD_BG if bad else C_OK_BG)
-            cell_fg[(r, 4)] = QColor(C_BAD_FG if bad else C_OK_FG)
-            cell_bg[(r, 5)] = QColor(C_BAD_BG if bad else C_OK_BG)
-            cell_fg[(r, 5)] = QColor(C_BAD_FG if bad else C_OK_FG)
+            verdict = info.get("verdict", "")
+            if verdict in {"不一致", "缺失", "HSI 缺失信息", "Code 缺失信息"}:
+                bg, fg = C_BAD_BG, C_BAD_FG
+            elif verdict in {"需人工确认", "未解析"}:
+                bg, fg = C_LINK_BG, C_LINK_FG
+            elif verdict == "一致":
+                bg, fg = C_OK_BG, C_OK_FG
+            else:
+                bg, fg = C_NA_BG, "#64748b"
+            cell_bg[(r, 4)] = QColor(bg)
+            cell_fg[(r, 4)] = QColor(fg)
+            cell_bg[(r, 5)] = QColor(bg)
+            cell_fg[(r, 5)] = QColor(fg)
             bold.add((r, 4))
             bold.add((r, 5))
-            if bad:
+            if verdict in {"不一致", "缺失", "HSI 缺失信息", "Code 缺失信息"}:
                 entry = by_id.get(eid)
                 if entry is not None and entry.table:
                     tables_of_bad.add(entry.table)
