@@ -36,6 +36,7 @@ filter_values:
 na_values:
 - NA
 - /
+- No Pull
 value_map:
   direction:
     Input: IN

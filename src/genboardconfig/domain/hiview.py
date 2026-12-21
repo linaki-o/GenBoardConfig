@@ -119,6 +119,25 @@ class HiviewEngine:
                 self._compare(req, spec, entry, pin_index)
             )
 
+        # Excel 侧没取到值（列未映射或单元格为空）→ 无法核对，整行不能判「一致」
+        unresolved = [
+            a
+            for a in result.attribute_results
+            if a.status == CheckStatus.UNRESOLVED.value and not a.expected
+        ]
+        if unresolved:
+            # 关键属性没取到值（列未映射或单元格为空）→ 无法完整核对，
+            # 不能因为其余属性一致就判「一致」
+            result.status = CheckStatus.UNRESOLVED
+            result.confidence = 0.4
+            result.notes = (
+                f"PIN #{pin_index}：Excel 未取到"
+                + "、".join(f"「{a.label}」" for a in unresolved)
+                + " 的值（列未映射或单元格为空），无法完整核对"
+            )
+            aggregate_attribute_changes(result)
+            return result
+
         checkable = [a for a in result.attribute_results if a.checkable]
         if not checkable:
             result.status = CheckStatus.NOT_APPLICABLE
@@ -215,8 +234,15 @@ class HiviewEngine:
         ]
         result.notes = entry.context
 
+        # Excel 侧没取到值 → 列未映射或单元格为空，无法核对（不是 NA）
+        if not expected:
+            result.status = CheckStatus.UNRESOLVED
+            result.checkable = False
+            result.notes = "Excel 未取到该属性的值（列未映射或单元格为空），无法核对"
+            return result
+
         # 两侧任一为「不适用」→ 不参与判定
-        if not expected or self._is_na(expected) or self._is_na(actual):
+        if self._is_na(expected) or self._is_na(actual):
             result.status = CheckStatus.NOT_APPLICABLE
             result.checkable = False
             if self._is_na(expected):

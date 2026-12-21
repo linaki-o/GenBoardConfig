@@ -104,3 +104,60 @@ def test_excel_parser_finds_header_below_title(tmp_path: Path):
     assert req.gpio_num == 13
     assert req.expected_value == "48"
     assert req.row_no == 3
+
+
+def test_excel_parser_excludes_section_title_row(tmp_path: Path):
+    """合并单元格的章节标题行（各列取值相同）应在解析阶段被排除。"""
+    from openpyxl import Workbook
+
+    path = tmp_path / "t_section.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["GPIO 分配表"])
+    ws.append(["PIN #", "Schematic Function", "GPIO TYPE"])
+    # 章节标题：横向合并 A3:C3，展开后各列取值相同
+    ws.append(["Genreal I/O", None, None])
+    ws.merge_cells("A3:C3")
+    ws.append(["7", "PMIC EN", "OUT"])
+    wb.save(path)
+
+    parser = ExcelParser(
+        {
+            "fields": {
+                "pin_index": ["pin #"],
+                "net_name": ["schematic function"],
+                "gpio_type": ["gpio type"],
+            },
+            "header_hint_keywords": ["pin #", "schematic function", "gpio type"],
+        }
+    )
+    result = parser.parse(path)
+    # 章节标题行被排除，只剩真正的数据行
+    assert len(result.requirements) == 1
+    assert result.requirements[0].raw.get("net_name") == "PMIC EN"
+
+
+def test_excel_parser_keeps_rows_with_repeated_values(tmp_path: Path):
+    """只有一列有值、或各列取值不同的行不受影响。"""
+    from openpyxl import Workbook
+
+    path = tmp_path / "t_repeat.xlsx"
+    wb = Workbook()
+    ws = wb.active
+    ws.append(["PIN #", "Schematic Function", "GPIO TYPE"])
+    ws.append(["7", "7", "OUT"])          # 两列同值但并非全部相同 → 保留
+    ws.append(["8", "NET", "OUT"])
+    wb.save(path)
+
+    parser = ExcelParser(
+        {
+            "fields": {
+                "pin_index": ["pin #"],
+                "net_name": ["schematic function"],
+                "gpio_type": ["gpio type"],
+            },
+            "header_hint_keywords": ["pin #", "schematic function", "gpio type"],
+        }
+    )
+    result = parser.parse(path)
+    assert len(result.requirements) == 2

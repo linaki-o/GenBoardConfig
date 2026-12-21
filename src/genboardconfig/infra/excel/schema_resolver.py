@@ -237,6 +237,22 @@ def _combined_value_map(
     return out
 
 
+def _missing_contract_fields(
+    schema: ExcelSchema, contract: SeriesContract
+) -> list[str]:
+    """契约要求的属性字段是否都被映射到了具体列。
+
+    映射不全的表结构无法完成比对（例如把「Output PIN 设定类型」列映射成了
+    别的字段名），不能直接采信 —— 否则属性取不到值，会被误判成「一致」。
+    """
+    mapped = {fld for fld in schema.columns.values() if fld}
+    return [
+        attr_name
+        for attr_name, source_field in contract.attr_to_field.items()
+        if source_field not in mapped
+    ]
+
+
 def _find_unknown_values(
     rows: list[tuple[Any, ...]],
     schema: ExcelSchema,
@@ -249,6 +265,18 @@ def _find_unknown_values(
     h_idx = max(0, min(schema.header_row - 1, len(rows) - 1))
     data_rows = [
         r for r in rows[h_idx + 1 :] if r is not None and any(clean_text(v) for v in r)
+    ]
+    # 章节标题行（合并单元格铺满各列）不是数据行，不参与取值统计
+    field_to_col_all = {fld: idx for idx, fld in schema.columns.items() if fld}
+    data_rows = [
+        r
+        for r in data_rows
+        if not ExcelParser._is_footnote(
+            {
+                fld: clean_text(r[col]) if col < len(r) else ""
+                for fld, col in field_to_col_all.items()
+            }
+        )
     ]
 
     # 先按过滤条件筛出有效行
@@ -378,6 +406,11 @@ class ExcelSchemaResolver:
                     if any(clean_text(v) for v in row):
                         candidates.append((s_name, r_idx, list(row)))
             tpl_schema = self.template_store.find_match(contract.series, candidates)
+            if tpl_schema is not None and _missing_contract_fields(tpl_schema, contract):
+                # 模板的字段命名与本系列的契约不符（多半是大模型推断时用了别的
+                # 系列的字段名），采信会导致属性取不到值 → 弃用该模板，
+                # 落到内置规则 / 大模型重新推断
+                tpl_schema = None
             if tpl_schema is not None:
                 unknown = _find_unknown_values(
                     sheet_rows.get(tpl_schema.sheet_name, []),

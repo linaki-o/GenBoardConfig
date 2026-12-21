@@ -431,6 +431,12 @@ class ExcelParser:
         if not keys:
             return True
         filled = [v for v in record.values() if v]
+        if len(filled) > 1:
+            # 章节标题行：合并单元格会把标题（如「Genreal I/O」）铺满所有已映射列，
+            # 看着像数据行。其所有非空取值都相同，据此排除。
+            texts = {v.strip() for v in filled if v.strip()}
+            if len(texts) == 1:
+                return True
         if len(filled) <= 1 and keys and all(
             k not in {"pin_name", "gpio_num", "function", "config_key", "expected_value"}
             for k in keys
@@ -444,7 +450,11 @@ class ExcelParser:
     def _build_requirement(
         self, record: dict[str, str], sheet: str, row_no: int, seq: int
     ) -> GPIORequirement:
-        pin_raw = record.get("pin_name", "")
+        pin_raw = (
+            record.get("pin_name", "")
+            or record.get("pin_index", "")
+            or record.get("bom_ref", "")
+        )
         pin_key, _ = norm_pin(pin_raw)
         gpio_num = norm_gpio_num(record.get("gpio_num", ""))
         if gpio_num is None:

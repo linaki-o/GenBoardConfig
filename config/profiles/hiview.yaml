@@ -25,7 +25,7 @@ excel:
   # 列 → 字段（表头文本归一化后匹配）
   # 「PIN #」既是对应键，也用于「引脚」列展示；「Schematic Function」即网络名
   columns:
-    pin_name: ["pin #"]
+    pin_index: ["pin #"]
     net_name: ["schematic function"]
     pull: ["output pin 设定类型", "output pin set type"]
     driver_cap: ["driver cap", "驱动能力"]

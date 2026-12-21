@@ -192,6 +192,63 @@ def series_contract(profile: Profile | None) -> SeriesContract:
             },
         )
 
+    if profile.c_cfg("kind") == "hiview_xml" or profile.id.lower() == "hiview":
+        # HIVIEW：XML 引脚配置 ↔ Excel HSI 表
+        #   PinIndex@Value     ↔ 「PIN #」
+        #   Function@Name      ↔ 「Schematic Function」
+        #   Pull@Value         ↔ 「Output PIN 设定类型」
+        #   DriverCap@Value    ↔ 「Driver Cap(驱动能力)」
+        #   Direction@Value    ↔ 「GPIO  TYPE(输入输出类别)」
+        #   DefaultLevel@Value ↔ 「HW Initial」
+        return SeriesContract(
+            series="hiview",
+            required_fields=["pin_index", "net_name"],
+            optional_fields=[
+                "pull",
+                "driver_cap",
+                "direction",
+                "default_level",
+                "description",
+                "power_on",
+                "power_saving",
+                "power_off",
+                "remark",
+            ],
+            field_labels={
+                "pin_index": "引脚号 (PIN #)",
+                "net_name": "原理图功能名 (Schematic Function)",
+                "pull": "输出类型/上下拉 (Output PIN 设定类型)",
+                "driver_cap": "驱动能力 (Driver Cap)",
+                "direction": "方向 (GPIO TYPE 输入输出类别)",
+                "default_level": "硬件默认电平 (HW Initial)",
+                "description": "功能描述 (Description)",
+                "power_on": "上电电平 (Power On)",
+                "power_saving": "省电电平 (Power Saving)",
+                "power_off": "关机电平 (Power Off)",
+                "remark": "备注 (Remark)",
+            },
+            canonical_values={
+                "pull": [
+                    "PULL UP",
+                    "PULL DOWN",
+                    "NO PULL",
+                    "PULL UP&DOWN",
+                    "NOT REQUIRED",
+                ],
+                "driver_cap": ["4MA", "8MA", "12MA", "16MA"],
+                "direction": ["INPUT", "OUTPUT", "NA"],
+                "default_level": ["LOW", "HIGH", "NA"],
+            },
+            attr_to_field={
+                "function_name": "net_name",
+                "pull": "pull",
+                "driver_cap": "driver_cap",
+                "direction": "direction",
+                "default_level": "default_level",
+            },
+            alt_required={"pin_index": ["pin_name", "bom_ref"]},
+        )
+
     return SeriesContract(
         series="ntk",
         required_fields=["pin_name", "gpio_type"],

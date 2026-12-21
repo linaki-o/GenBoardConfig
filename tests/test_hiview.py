@@ -112,11 +112,16 @@ def _run(xml_text: str | None = None, tmp_path: Path | None = None):
 
 
 def test_end_to_end_on_sample():
-    """样例：XML 的 3 个引脚全部一致，其余行不纳入核对。"""
+    """样例：XML 的 3 个引脚全部一致，其余行不纳入核对。
+
+    Excel 第 6 行是合并单元格的章节标题（Genreal I/O），解析阶段即被排除，
+    因此参与核对的是 35 行（36 行数据 − 1 行标题）。
+    """
     result = _run()
     assert result.summary.counts.get("match") == 3
-    assert result.summary.counts.get("not_applicable") == 33
+    assert result.summary.counts.get("not_applicable") == 32
     assert result.summary.counts.get("mismatch", 0) == 0
+    assert result.summary.excel_rows == 35
 
 
 def test_comparison_ignores_case():
@@ -177,12 +182,13 @@ def test_pin_not_in_xml_is_skipped():
     assert "未定义" in row.notes
 
 
-def test_section_header_row_is_not_checked():
-    """章节标题行（合并单元格）不纳入核对。"""
+def test_section_header_row_is_excluded_at_parse_time():
+    """章节标题行（合并单元格铺满各列）应在解析阶段就被排除，不进入结果。"""
     result = _run()
-    header = next(r for r in result.results if r.symbol == "PIN #Genreal I/O")
-    assert header.status == CheckStatus.NOT_APPLICABLE.value
-    assert "不是合法引脚号" in header.notes
+    symbols = {r.symbol for r in result.results}
+    assert not any("Genreal" in s for s in symbols), symbols
+    reqs = {r.pin_name_raw for r in result.requirements}
+    assert "Genreal I/O" not in reqs
 
 
 def test_excel_net_name_and_pin_are_mapped():
@@ -246,3 +252,152 @@ def test_profiles_share_hsi_sheet_name():
     sheets = {p.excel_sheet for p in profiles if p.excel_sheet}
     assert len(profiles) >= 3
     assert sheets == {"HSI"}
+
+
+# ---------------------------------------------------------------------------
+# 默认表结构映射：按档案内置规则命中，不需要大模型推断
+# ---------------------------------------------------------------------------
+def test_hiview_contract_declares_six_mapping_rules():
+    """HIVIEW 的语义契约按 6 条规则声明字段与取值。"""
+    from genboardconfig.domain.excel_schema import series_contract
+
+    contract = series_contract(_profile())
+    assert contract.series == "hiview"
+    assert contract.required_fields == ["pin_index", "net_name"]
+    assert contract.attr_to_field == {
+        "function_name": "net_name",
+        "pull": "pull",
+        "driver_cap": "driver_cap",
+        "direction": "direction",
+        "default_level": "default_level",
+    }
+    assert contract.canonical_values["pull"] == [
+        "PULL UP",
+        "PULL DOWN",
+        "NO PULL",
+        "PULL UP&DOWN",
+        "NOT REQUIRED",
+    ]
+    assert contract.canonical_values["driver_cap"] == ["4MA", "8MA", "12MA", "16MA"]
+    assert contract.canonical_values["direction"] == ["INPUT", "OUTPUT", "NA"]
+    assert contract.canonical_values["default_level"] == ["LOW", "HIGH", "NA"]
+
+
+def test_builtin_schema_matches_six_rules_without_llm():
+    """标准版式的表应直接命中档案内置规则，不必调大模型、也不必人工确认。"""
+    from genboardconfig.app.service_factory import build_schema_resolver
+
+    excel, _cfile = _sample_files()
+    settings = load_settings()
+    settings.set("llm.provider", "mock")
+    profile = profile_for_series(settings, "hiview")
+    uc = build_check_usecase(settings, profile)
+    resolver = build_schema_resolver(settings, uc.orchestrator)
+    res = resolver.resolve(excel, profile, use_llm=False, prefer_llm_when_not_builtin=True)
+
+    assert res.schema.source == "builtin"
+    assert res.needs_confirmation is False
+    # 列号 → 字段：A=PIN #、G=Schematic Function、H=Output PIN、I=Driver Cap、
+    #           J=GPIO TYPE、K=HW Initial
+    assert res.schema.columns == {
+        0: "pin_index",
+        6: "net_name",
+        7: "pull",
+        8: "driver_cap",
+        9: "direction",
+        10: "default_level",
+    }
+    assert res.schema.header_row == 5
+
+
+def test_all_attributes_get_values_with_builtin_mapping():
+    """用内置映射解析时，每个待核对属性都取到值。"""
+    from genboardconfig.app.service_factory import build_schema_resolver
+    from genboardconfig.infra.excel.reader import ExcelParser
+
+    excel, _cfile = _sample_files()
+    settings = load_settings()
+    settings.set("llm.provider", "mock")
+    profile = profile_for_series(settings, "hiview")
+    uc = build_check_usecase(settings, profile)
+    res = build_schema_resolver(settings, uc.orchestrator).resolve(
+        excel, profile, use_llm=False
+    )
+    parsed = ExcelParser(settings.column_mapping, profile=profile).parse(
+        excel, schema=res.schema
+    )
+    req = parsed.requirements[0]
+    assert req.pin_name_raw == "1"           # PIN # 仍用于「引脚」列
+    values = {a.name: a.value for a in req.attributes}
+    assert values["function_name"] == "STBY_GPIO29"
+    assert values["driver_cap"] == "4mA"
+    assert values["direction"] == "Input"
+    assert values["pull"] == "/"             # NA 占位
+    assert values["default_level"] == "NA"    # NA 占位
+
+
+def test_schema_with_foreign_field_names_is_rejected():
+    """字段命名与契约不符的表结构（如大模型用别的系列的字段名推断的）不能直接采信。"""
+    from genboardconfig.domain.excel_schema import ExcelSchema, series_contract
+    from genboardconfig.infra.excel.schema_resolver import _missing_contract_fields
+
+    contract = series_contract(_profile())
+    foreign = ExcelSchema(
+        series="hiview",
+        sheet_name="HSI",
+        header_row=5,
+        columns={0: "bom_ref", 6: "net_name", 7: "io_type", 9: "gpio_type"},
+    )
+    missing = _missing_contract_fields(foreign, contract)
+    assert set(missing) == {"pull", "driver_cap", "direction", "default_level"}
+
+    good = ExcelSchema(
+        series="hiview",
+        sheet_name="HSI",
+        header_row=5,
+        columns={
+            0: "pin_index",
+            6: "net_name",
+            7: "pull",
+            8: "driver_cap",
+            9: "direction",
+            10: "default_level",
+        },
+    )
+    assert _missing_contract_fields(good, contract) == []
+
+
+def test_missing_column_does_not_report_false_match():
+    """列没映射上时不能判「一致」——应标为未解析。"""
+    from genboardconfig.domain.hiview import HiviewEngine
+    from genboardconfig.domain.models import ExpectedAttribute, GPIORequirement
+    from genboardconfig.infra.cconfig.hiview_xml import HiviewXmlParser
+
+    entries = HiviewXmlParser(_profile()).parse_text(XML_TEXT).entries
+    engine = HiviewEngine(_profile(), entries)
+
+    # 只有 net_name 映射上了（其余列未映射 → 取值为空）
+    attrs = [
+        ExpectedAttribute(
+            name="function_name", label="原理图功能名", source_field="net_name",
+            value="STBY_GPIO29", normalized="STBY_GPIO29", checkable=True, check="info",
+        ),
+        ExpectedAttribute(
+            name="pull", label="输出类型（上下拉）", source_field="pull",
+            value="", normalized="", checkable=False, check="info",
+        ),
+        ExpectedAttribute(
+            name="driver_cap", label="驱动能力", source_field="driver_cap",
+            value="", normalized="", checkable=False, check="info",
+        ),
+        ExpectedAttribute(
+            name="direction", label="方向（输入输出类别）", source_field="direction",
+            value="", normalized="", checkable=False, check="info",
+        ),
+    ]
+    req = GPIORequirement(
+        id="r1", net_name="STBY_GPIO29", raw={"pin_index": "1"}, attributes=attrs
+    )
+    result = engine.check([req])[0]
+    assert result.status.value == "unresolved"
+    assert "未取到" in result.notes
