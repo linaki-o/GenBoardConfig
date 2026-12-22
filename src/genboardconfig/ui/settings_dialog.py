@@ -364,7 +364,6 @@ class SettingsDialog(QDialog):
             model=model,
             timeout=float(self.settings.get("llm.timeout_seconds", 180)),
             max_retries=1,
-            session_id=str(self.settings.get("llm.session_id", "") or ""),
         )
 
         def _run(_progress):

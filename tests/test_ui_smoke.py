@@ -180,3 +180,43 @@ def test_session_workdir_override(tmp_path: Path):
 
     override_sess = Session(c_path=str(c_file), workdir_override=str(custom))
     assert override_sess.workdir == custom
+
+
+def test_settings_dialog_test_connection_constructs_provider(monkeypatch):
+    """设置页「测试连接」能正常构造 Provider 并走完异步回调（不发真实网络请求）。"""
+    from PySide6.QtWidgets import QMessageBox
+
+    from genboardconfig.infra.llm.provider.base import LLMResponse
+    from genboardconfig.infra.llm.provider.openai_compatible import (
+        OpenAICompatibleProvider,
+    )
+
+    _app()
+    settings = load_settings()
+    dlg = SettingsDialog(settings, None, None)
+    dlg.base_url.setText("https://example.invalid/v1")
+    dlg.model.setCurrentText("mock-model")
+    dlg.api_key.setText("sk-test")
+
+    called: dict[str, object] = {}
+
+    def fake_complete(self, request):
+        called["base_url"] = self.base_url
+        called["model"] = self.model
+        called["user"] = request.user
+        return LLMResponse(content="OK", latency_ms=1)
+
+    monkeypatch.setattr(OpenAICompatibleProvider, "complete", fake_complete)
+    monkeypatch.setattr(QMessageBox, "information", lambda *args, **kwargs: QMessageBox.Ok)
+    monkeypatch.setattr(QMessageBox, "critical", lambda *args, **kwargs: pytest.fail(str(args)))
+
+    dlg._test_connection()
+    assert dlg._test_worker is not None
+    assert dlg._test_worker.wait(5000)
+    _pump(0.1)
+
+    assert called["base_url"] == "https://example.invalid/v1"
+    assert called["model"] == "mock-model"
+    assert dlg.btn_test.isEnabled()
+    assert dlg.btn_test.text() == "测试连接"
+    dlg.close()
