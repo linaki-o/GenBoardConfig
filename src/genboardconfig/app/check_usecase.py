@@ -13,6 +13,7 @@ from pathlib import Path
 from ..domain.excel_schema import ExcelSchema
 from ..domain.eswin import EswinEngine
 from ..domain.hiview import HiviewEngine
+from ..domain.hiview_new import compare_hiview_new_files
 from ..domain.hsi import HsiEngine, parse_chip_pin
 from ..domain.matcher import Matcher
 from ..domain.models import (
@@ -70,6 +71,9 @@ class CheckUseCase:
         def report(message: str, percent: float) -> None:
             if progress:
                 progress(message, percent)
+
+        if self.profile is not None and self._kind() == "hiview_new":
+            return self._run_hiview_new(session, report)
 
         report("解析 Excel ...", 0.05)
         active_schema = schema if (schema is not None and schema.sheet_name) else None
@@ -148,6 +152,8 @@ class CheckUseCase:
             return "eswin"
         if kind == "hiview_xml":
             return "hiview"
+        if kind == "hiview_new_diff":
+            return "hiview_new"
         if any(spec.check != "none" for spec in self.profile.attributes):
             return "hsi"
         return "generic"
@@ -156,6 +162,45 @@ class CheckUseCase:
         if self.profile is None:
             return False
         return any(spec.check != "none" for spec in self.profile.attributes)
+
+    def _run_hiview_new(self, session: Session, report: ProgressFn) -> CheckResult:
+        """HiView New：直接归一化对比 ScalerTool Save 的 .c 与板级配置 .c。"""
+        report("对比 ScalerTool 导出 .c 与板级配置 .c ...", 0.2)
+        requirements, entries, results, c_hash, warnings = compare_hiview_new_files(
+            session.excel_path, session.c_path
+        )
+        session.warnings.extend(warnings)
+        counts: dict[str, int] = {}
+        for res in results:
+            counts[res.status.value] = counts.get(res.status.value, 0) + 1
+        summary = CheckSummary(
+            total=len(results),
+            counts=counts,
+            mismatches=counts.get(CheckStatus.MISMATCH.value, 0),
+            missing=counts.get(CheckStatus.MISSING.value, 0),
+            ambiguous=counts.get(CheckStatus.AMBIGUOUS.value, 0),
+            match=counts.get(CheckStatus.MATCH.value, 0),
+            not_applicable=counts.get(CheckStatus.NOT_APPLICABLE.value, 0),
+            unresolved=counts.get(CheckStatus.UNRESOLVED.value, 0),
+            excel_rows=len(requirements),
+            c_entries=len(entries),
+        )
+        check_result = CheckResult(
+            requirements=requirements,
+            entries=entries,
+            results=results,
+            summary=summary,
+            excel_path=session.excel_path,
+            c_path=session.c_path,
+            c_file_hash=c_hash,
+            column_mapping={},
+            warnings=session.warnings,
+            extra={"profile": self.profile.id if self.profile else "hiview_new"},
+        )
+        session.check_result = check_result
+        session.profile = self.profile
+        report("核对完成", 1.0)
+        return check_result
 
     # ------------------------------------------------------------------
     def _run_rtk(

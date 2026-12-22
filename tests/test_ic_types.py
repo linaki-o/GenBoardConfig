@@ -29,6 +29,7 @@ def test_ic_type_options_cover_all_vendors():
         "ntk",
         "asl",
         "hiview",
+        "hiview_new",
         "eswin",
     ]
 
@@ -38,8 +39,9 @@ def test_supported_ic_types_use_their_own_profile():
     assert profile_for_series(settings, "ntk").id == "ntk"
     assert profile_for_series(settings, "rtk").id == "rtk"
     assert profile_for_series(settings, "hiview").id == "hiview"
+    assert profile_for_series(settings, "hiview_new").id == "hiview_new"
     assert profile_for_series(settings, "eswin").id == "eswin"
-    for series in ("ntk", "rtk", "hiview", "eswin"):
+    for series in ("ntk", "rtk", "hiview", "hiview_new", "eswin"):
         assert series_notice(series) == ""
         assert "尚未接入" not in ic_type_rule(series)
 
@@ -71,7 +73,7 @@ def test_main_window_ic_selector_switches_rules():
     win = MainWindow()
     try:
         keys = [win.ic_combo.itemData(i) for i in range(win.ic_combo.count())]
-        assert keys == ["auto", "rtk", "mtk", "ntk", "asl", "hiview", "eswin", "generic"]
+        assert keys == ["auto", "rtk", "mtk", "ntk", "asl", "hiview", "hiview_new", "eswin", "generic"]
 
         saved: list[str] = []
         win.settings.save_local_key = lambda path, value: saved.append(path)

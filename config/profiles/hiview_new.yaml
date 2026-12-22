@@ -1,0 +1,18 @@
+id: hiview_new
+name: HiView New 系列（ScalerTool 导出 .c 文本对比）
+
+# 通过外部工具 HiView ScalerTool 从 HSI Excel 导出 Pinshare/GpioConfig .c 文件，
+# 再与用户指定的板级配置 .c 文件做归一化文本对比（方案 A）：
+# - 忽略文件头部注释、@file / @version / @date、/* ... */ 与 // ... 注释及纯空白差异
+# - 按 PinshareArray 条目（addr, bit_low, bit_high, value）与 GpioConfig 条目（index, dir, level）
+#   以及剩余有效代码行逐项比较，产出 match / mismatch / missing 结论。
+
+excel:
+  sheet: HSI
+  header_keywords: []
+  columns: {}
+  attributes: []
+  na_values: ["NA", "N/A", "-", "--", "NONE", "NULL", "X", "/"]
+
+c_config:
+  kind: hiview_new_diff

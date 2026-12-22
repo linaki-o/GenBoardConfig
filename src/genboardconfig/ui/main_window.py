@@ -233,6 +233,10 @@ class MainWindow(QMainWindow):
         self._schedule_pane_ratio()
 
     def closeEvent(self, event) -> None:  # noqa: N802
+        guide = getattr(self, "_hiview_new_guide", None)
+        if guide is not None:
+            guide.close()
+            self._hiview_new_guide = None
         if self.worker is not None:
             from .settings_dialog import _detach_worker
 
@@ -248,12 +252,40 @@ class MainWindow(QMainWindow):
         self._manual_schema = None
 
     def _pick_excel(self) -> None:
+        if self._series == "hiview_new":
+            self._open_hiview_new_guide()
+            return
         path, _ = QFileDialog.getOpenFileName(self, "选择 GPIO 分配表", "", EXCEL_FILTER)
         if path:
             self.excel_edit.setText(path)
             self._on_excel_changed()
             self._detect_profile()
             self._update_actions()
+
+    def _open_hiview_new_guide(self) -> None:
+        """打开（或激活）HiView New 屏幕高亮框引导（方案 2）。"""
+        from .hiview_new_wizard import HiviewNewSpotlightGuide
+
+        guide = getattr(self, "_hiview_new_guide", None)
+        if guide is None:
+            guide = HiviewNewSpotlightGuide(self.settings, parent=None)
+            guide.file_ready.connect(self._on_hiview_new_file_ready)
+            guide.closed.connect(lambda: setattr(self, "_hiview_new_guide", None))
+            self._hiview_new_guide = guide
+        guide.show()
+        guide.raise_()
+        guide.activateWindow()
+        self._log("已打开 HiView New 高亮框引导（Overlay Spotlight）")
+    def _on_hiview_new_file_ready(self, path: str) -> None:
+        if not path:
+            return
+        self.excel_edit.setText(path)
+        self._on_excel_changed()
+        self._log(f"HiView New 已载入导出 .c 文件：{path}")
+        self._detect_profile()
+        self._update_actions()
+        if self.c_edit.text().strip() and self.worker is None:
+            self._start_check()
 
     def _sync_ic_combo(self) -> None:
         """把设置里的 IC 类型同步到下拉框（不触发保存）。"""
@@ -342,8 +374,9 @@ class MainWindow(QMainWindow):
 
     def _update_actions(self) -> None:
         ready = bool(self.excel_edit.text()) and bool(self.c_edit.text())
+        is_hiview_new = self._series == "hiview_new"
         if hasattr(self, "act_schema"):
-            self.act_schema.setEnabled(ready and (self.worker is None))
+            self.act_schema.setEnabled(ready and (not is_hiview_new) and (self.worker is None))
         self.btn_check.setEnabled(ready and (self.worker is None))
         self.btn_stop.setEnabled(self.worker is not None)
         self.ic_combo.setEnabled(self.worker is None)
@@ -427,10 +460,14 @@ class MainWindow(QMainWindow):
         self.tabs.setCurrentIndex(0)
         self._log(f"=== 开始核对 === Excel={excel_path} C={c_path}")
 
+        if self._series == "hiview_new":
+            self._log("HiView New 模式：直接归一化对比 ScalerTool 导出 .c 与板级配置 .c（跳过表结构识别与大模型）")
+            self._run_check_phase2(ExcelSchema(), False)
+            return
+
         use_llm = bool(self.settings.get("check.use_llm", True))
         provider = self.check_usecase.orchestrator.provider if self.check_usecase.orchestrator else None
         self._log(f"模型后端：{provider.name if provider else '无'}；启用大模型核对：{use_llm}")
-
         resolver = build_schema_resolver(self.settings, self.check_usecase.orchestrator)
 
         def phase1(progress):

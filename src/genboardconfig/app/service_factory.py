@@ -137,6 +137,7 @@ IC_TYPES: dict[str, IcType] = {
     "ntk": IcType("ntk", "NTK", "端口位表 PORT_X_DEFAULT_OUT/DIR/PP", ("ntk", "hsi")),
     "asl": IcType("asl", "ASL", "尚未接入专用规则"),
     "hiview": IcType("hiview", "HiView", "XML 引脚配置", ("hiview",)),
+    "hiview_new": IcType("hiview_new", "HiView New", "ScalerTool 导出 .c 文本对比", ("hiview_new",)),
     "eswin": IcType("eswin", "ESWIN", "引脚功能表 PIN_CFG_<n>", ("eswin",)),
 }
 
