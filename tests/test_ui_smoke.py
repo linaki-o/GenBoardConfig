@@ -163,3 +163,20 @@ def test_settings_dialog_constructs_with_profile():
     dlg = SettingsDialog(settings, None, profile)
     assert dlg.filter_combo.count() >= 2
     dlg.close()
+
+
+def test_session_workdir_override(tmp_path: Path):
+    """Session 支持 workdir_override，且空白时回退到 c_path 同级的 .genboard。"""
+    from genboardconfig.app.context import Session
+
+    c_file = tmp_path / "board" / "cfg.c"
+    custom = tmp_path / "custom_out"
+
+    default_sess = Session(c_path=str(c_file))
+    assert default_sess.workdir == c_file.parent / ".genboard"
+
+    blank_sess = Session(c_path=str(c_file), workdir_override="   ")
+    assert blank_sess.workdir == c_file.parent / ".genboard"
+
+    override_sess = Session(c_path=str(c_file), workdir_override=str(custom))
+    assert override_sess.workdir == custom

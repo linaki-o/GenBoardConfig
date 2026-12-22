@@ -25,9 +25,12 @@ class Session:
     log_lines: list[str] = field(default_factory=list)
     profile: Any = None
     parser: Any = None          # 本次核对使用的 C 侧解析器（复检时复用）
+    workdir_override: str = ""
 
     @property
     def workdir(self) -> Path:
+        if self.workdir_override.strip():
+            return Path(self.workdir_override.strip())
         base = Path(self.c_path).parent if self.c_path else Path.cwd()
         return base / ".genboard"
 
