@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtCore import QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QFileSystemWatcher, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (
     QApplication,
@@ -39,9 +39,9 @@ from ..infra.hiview_scaler_tool import (
     auto_connect_and_open_hsi,
     launch_scaler_tool,
     locate_control_rect,
+    normalize_win_path,
     validate_scaler_tool_path,
 )
-from ..infra.settings import Settings
 from .workers import Worker
 
 STEP_CONFIGS: list[dict[str, object]] = [
@@ -56,13 +56,17 @@ STEP_CONFIGS: list[dict[str, object]] = [
         "title": "第 2/6 步 · 选择 Chip Type",
         "hint": "请在高亮的 Chip Select 区域选择目标芯片类型。",
         "pattern": r"(?i)chip\s*select",
+        "exact_names": ["Chip Select"],
+        "control_types": ["MenuItem", "Button"],
         "bubble": "请在这里选择要比较的 Chip Type",
         "union_all": False,
     },
     {
         "title": "第 3/6 步 · 自动 Connect 并打开 HSI",
         "hint": "正在尝试自动 Connect → Tool → Visual Debugging → HSI；如未定位成功请手动打开 HSI。",
-        "pattern": r"(?i)\bconnect\b",
+        "pattern": r"(?i)^connect$",
+        "exact_names": ["Connect"],
+        "control_types": ["Button"],
         "bubble": "若未自动点击，请手动点击 Connect",
         "union_all": False,
     },
@@ -70,20 +74,28 @@ STEP_CONFIGS: list[dict[str, object]] = [
         "title": "第 4/6 步 · 选择芯片封装号",
         "hint": "请在 HSI 标签下方高亮的封装号栏中点击对应的芯片封装号（如 QFP128 / QFP88_2H / QFP88_1A1H / QFP68）。",
         "pattern": r"(?i)^(QFP\d+\w*|BGA\d+\w*|LQFP\d+\w*|QFN\d+\w*)$",
+        "control_types": ["TabItem", "RadioButton", "Button", "Text", "ListItem"],
+        "prefer_window_pattern": r"(?i)(visual\s*debug|\bHSI\b)",
         "bubble": "在 HSI 下方选择对应的芯片封装号",
         "union_all": True,
     },
     {
         "title": "第 5/6 步 · Load GPIO 表",
         "hint": "封装号选好后，点击高亮的 Load 按钮导入 GPIO 表（*.xlsx）。",
-        "pattern": r"(?i)\bload\b",
+        "pattern": r"(?i)^load$",
+        "exact_names": ["Load"],
+        "control_types": ["Button"],
+        "prefer_window_pattern": r"(?i)(visual\s*debug|\bHSI\b)",
         "bubble": "点击 Load 导入 GPIO 表",
         "union_all": False,
     },
     {
         "title": "第 6/6 步 · Save 导出 .c 并开始对比",
         "hint": "点击高亮的 Save 按钮导出 .c 文件（或点重试自动 Save），确认路径后点击「开始对比」。",
-        "pattern": r"(?i)\bsave\b",
+        "pattern": r"(?i)^save$",
+        "exact_names": ["Save"],
+        "control_types": ["Button"],
+        "prefer_window_pattern": r"(?i)(visual\s*debug|\bHSI\b)",
         "bubble": "在这里 Save 导出 .c 文件",
         "union_all": False,
     },
@@ -325,6 +337,41 @@ class SpotlightOverlay(QWidget):
             painter.drawText(bubble.adjusted(10, 4, -10, -4), Qt.AlignVCenter | Qt.TextWordWrap, self._bubble_text)
 
 
+def _snapshot_files(directory: Path, suffix: str) -> dict[str, float]:
+    """记录目录下指定后缀文件的修改时间戳。"""
+    snap: dict[str, float] = {}
+    if not directory.exists() or not directory.is_dir():
+        return snap
+    target_suffix = suffix.lower()
+    try:
+        for entry in directory.iterdir():
+            if entry.is_file() and entry.suffix.lower() == target_suffix:
+                try:
+                    snap[normalize_win_path(entry.resolve())] = entry.stat().st_mtime
+                except OSError:
+                    continue
+    except OSError:
+        return snap
+    return snap
+
+
+def detect_updated_c_file(
+    before: dict[str, float], after: dict[str, float]
+) -> str | None:
+    """比较两次 ``*.c`` 快照，返回最新生成或更新的 ``.c`` 文件路径（自动忽略其他后缀）。"""
+    changed: list[tuple[float, str]] = []
+    for path, mtime in after.items():
+        if not path.lower().endswith(".c"):
+            continue
+        prev = before.get(path)
+        if prev is None or mtime > prev + 1e-6:
+            changed.append((mtime, path))
+    if not changed:
+        return None
+    changed.sort(key=lambda pair: pair[0], reverse=True)
+    return normalize_win_path(changed[0][1])
+
+
 class HiviewNewSpotlightGuide(QWidget):
     """HiView New 方案 2 引导控制条：配合 ``SpotlightOverlay`` 高亮目标控件。"""
 
@@ -362,9 +409,12 @@ class HiviewNewSpotlightGuide(QWidget):
         self._step = 0
         self._drag_offset = None
         self.saved_c_path: str = ""
+        self._save_watch_dir: Path | None = None
+        self._save_c_before: dict[str, float] = {}
+        self._save_xlsx_before: dict[str, float] = {}
+        self._watcher = QFileSystemWatcher(self)
+        self._watcher.directoryChanged.connect(self._on_save_dir_changed)
         self.overlay = SpotlightOverlay()
-
-        self.setMinimumWidth(420)
         self.setMaximumWidth(470)
         self._build_ui()
         self._apply_styles()
@@ -405,7 +455,7 @@ class HiviewNewSpotlightGuide(QWidget):
         self.hint_lbl.setObjectName("spotHint")
         root.addWidget(self.hint_lbl)
 
-        saved_exe = str(
+        saved_exe = normalize_win_path(
             self.settings.get("hiview_new.scaler_tool_path", "") or DEFAULT_SCALER_TOOL_PATH
         )
         self.exe_row_widget = QWidget()
@@ -420,7 +470,9 @@ class HiviewNewSpotlightGuide(QWidget):
         exe_row.addWidget(btn_exe)
         root.addWidget(self.exe_row_widget)
 
-        last_save = str(self.settings.get("hiview_new.last_save_c_path", "") or "")
+        last_save = normalize_win_path(
+            self.settings.get("hiview_new.last_save_c_path", "") or ""
+        )
         self.save_row_widget = QWidget()
         save_row = QHBoxLayout(self.save_row_widget)
         save_row.setContentsMargins(0, 0, 0, 0)
@@ -552,6 +604,7 @@ class HiviewNewSpotlightGuide(QWidget):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._locate_timer.stop()
+        self._stop_save_watching()
         self.overlay.clear_spotlight()
         self.overlay.close()
         for attr in ("_worker", "_locate_worker"):
@@ -577,6 +630,49 @@ class HiviewNewSpotlightGuide(QWidget):
         except OSError as exc:
             self._set_status(f"未能保存配置 {key}：{exc}")
 
+    def _start_save_watching(self, directory: Path | None) -> None:
+        self._stop_save_watching()
+        if directory is None or not directory.exists() or not directory.is_dir():
+            return
+        self._save_watch_dir = directory
+        self._save_c_before = _snapshot_files(directory, ".c")
+        self._save_xlsx_before = _snapshot_files(directory, ".xlsx")
+        self._watcher.addPath(normalize_win_path(directory))
+
+    def _stop_save_watching(self) -> None:
+        dirs = self._watcher.directories()
+        if dirs:
+            self._watcher.removePaths(dirs)
+        self._save_watch_dir = None
+
+    def _check_new_saved_c(self) -> tuple[str | None, bool]:
+        """检查监听目录中是否新生成/更新了 ``.c``（及是否伴生了 ``.xlsx``）。"""
+        if self._save_watch_dir is None or not self._save_watch_dir.exists():
+            return None, False
+        after_c = _snapshot_files(self._save_watch_dir, ".c")
+        found_c = detect_updated_c_file(self._save_c_before, after_c)
+        after_xlsx = _snapshot_files(self._save_watch_dir, ".xlsx")
+        has_new_xlsx = any(
+            p not in self._save_xlsx_before or m > self._save_xlsx_before[p] + 1e-6
+            for p, m in after_xlsx.items()
+        )
+        if found_c:
+            self._save_c_before = after_c
+            self._save_xlsx_before = after_xlsx
+        return found_c, has_new_xlsx
+
+    def _on_save_dir_changed(self, _path: str) -> None:
+        found_c, has_new_xlsx = self._check_new_saved_c()
+        if not found_c:
+            return
+        self._captured_c_during_save = True
+        self.save_edit.setText(found_c)
+        self._save_setting("hiview_new.last_save_c_path", found_c)
+        extra = "（已忽略同批生成的 .xlsx）" if has_new_xlsx else ""
+        self._set_status(f"已捕获导出 .c：{Path(found_c).name}{extra}", ok=True)
+        self.btn_finish.setVisible(True)
+        self.btn_finish.setEnabled(True)
+
     def _pick_exe(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
@@ -585,7 +681,7 @@ class HiviewNewSpotlightGuide(QWidget):
             "可执行文件 (*.exe);;所有文件 (*)",
         )
         if path:
-            self.exe_edit.setText(path)
+            self.exe_edit.setText(normalize_win_path(path))
 
     def _pick_save_c(self) -> None:
         path, _ = QFileDialog.getSaveFileName(
@@ -595,8 +691,10 @@ class HiviewNewSpotlightGuide(QWidget):
             "C 文件 (*.c);;所有文件 (*)",
         )
         if path:
-            self.save_edit.setText(path)
-            if Path(path).exists():
+            norm = normalize_win_path(path)
+            self.save_edit.setText(norm)
+            self._start_save_watching(Path(norm).parent)
+            if Path(norm).exists():
                 self.btn_finish.setVisible(True)
                 self.btn_finish.setEnabled(True)
 
@@ -609,12 +707,12 @@ class HiviewNewSpotlightGuide(QWidget):
         )
         if not path:
             return
-        self.save_edit.setText(path)
-        self._save_setting("hiview_new.last_save_c_path", path)
-        self.saved_c_path = path
-        self.file_ready.emit(path)
+        norm = normalize_win_path(path)
+        self.save_edit.setText(norm)
+        self._save_setting("hiview_new.last_save_c_path", norm)
+        self.saved_c_path = norm
+        self.file_ready.emit(norm)
         self.close()
-
     def _refresh_spotlight(self, *, auto_retry: bool = True) -> None:
         self._locate_timer.stop()
         cfg = STEP_CONFIGS[self._step]
@@ -640,16 +738,28 @@ class HiviewNewSpotlightGuide(QWidget):
         pid = self._proc.pid if self._proc is not None else None
         bubble = str(cfg["bubble"])
         union_all = bool(cfg.get("union_all"))
+        exact_names = cfg.get("exact_names") or None
+        control_types = cfg.get("control_types") or None
+        prefer_window_pattern = str(cfg.get("prefer_window_pattern") or "")
         step_at_start = self._step
 
         def _task(_progress):
-            if union_all:
-                try:
-                    return self._locate_fn(pattern, pid, union_all=True)
-                except TypeError:
-                    return self._locate_fn(pattern, pid)
-            return self._locate_fn(pattern, pid)
-
+            try:
+                return self._locate_fn(
+                    pattern,
+                    pid,
+                    union_all=union_all,
+                    exact_names=exact_names,
+                    control_types=control_types,
+                    prefer_window_pattern=prefer_window_pattern,
+                )
+            except TypeError:
+                if union_all:
+                    try:
+                        return self._locate_fn(pattern, pid, union_all=True)
+                    except TypeError:
+                        pass
+                return self._locate_fn(pattern, pid)
         self._locate_worker = Worker(_task, parent=self)
         self._locate_worker.completed.connect(
             lambda res, b=bubble, s=step_at_start: self._on_located(res, b, s)
@@ -801,14 +911,16 @@ class HiviewNewSpotlightGuide(QWidget):
 
     def _do_auto_save(self) -> None:
         self.overlay.clear_spotlight()
-        target = self.save_edit.text().strip()
+        target = normalize_win_path(self.save_edit.text())
         if not target:
             self._pick_save_c()
-            target = self.save_edit.text().strip()
+            target = normalize_win_path(self.save_edit.text())
             if not target:
                 self._set_status("请先指定导出 .c 目标路径（或手动 Save 后用「直接选 .c」）。")
                 return
-        self._save_setting("hiview_new.last_save_c_path", target)
+        self.save_edit.setText(target)
+        self._captured_c_during_save = False
+        self._start_save_watching(Path(target).parent)
         pid = self._proc.pid if self._proc is not None else None
         self._step = 5
         self._set_status(f"正在尝试自动 Save 到：{Path(target).name} …")
@@ -824,6 +936,18 @@ class HiviewNewSpotlightGuide(QWidget):
 
     def _on_save_done(self, result: AutomationResult | None) -> None:
         self._worker = None
+        found_c, has_new_xlsx = self._check_new_saved_c()
+        if found_c:
+            self._captured_c_during_save = True
+            self.save_edit.setText(found_c)
+            self._save_setting("hiview_new.last_save_c_path", found_c)
+            extra = "（已忽略同批生成的 .xlsx）" if has_new_xlsx else ""
+            self._set_status(f"已捕获导出 .c：{Path(found_c).name}{extra}", ok=True)
+            self._update_step_ui()
+            return
+        if getattr(self, "_captured_c_during_save", False):
+            self._update_step_ui()
+            return
         if result is not None and result.ok:
             self._set_status(result.message, ok=True)
         else:
@@ -838,10 +962,11 @@ class HiviewNewSpotlightGuide(QWidget):
         self._update_step_ui()
 
     def _finish(self) -> None:
-        path = self.save_edit.text().strip()
+        path = normalize_win_path(self.save_edit.text())
         if not path or not Path(path).exists():
             QMessageBox.warning(self, "文件不存在", f"尚未找到导出的 .c 文件：\n{path}")
             return
+        self.save_edit.setText(path)
         self._save_setting("hiview_new.last_save_c_path", path)
         self.saved_c_path = path
         self.file_ready.emit(path)

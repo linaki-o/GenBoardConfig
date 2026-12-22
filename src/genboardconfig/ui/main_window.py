@@ -276,6 +276,32 @@ class MainWindow(QMainWindow):
         guide.raise_()
         guide.activateWindow()
         self._log("已打开 HiView New 高亮框引导（Overlay Spotlight）")
+    def _bring_to_front(self) -> None:
+        """将主窗口还原并置顶到前台（兼容 Windows 前台抢占限制）。"""
+        import sys
+
+        if self.isMinimized():
+            self.setWindowState(self.windowState() & ~Qt.WindowMinimized | Qt.WindowActive)
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                hwnd = wintypes.HWND(int(self.winId()))
+                user32 = ctypes.windll.user32
+                flags = 0x0001 | 0x0002 | 0x0040  # SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW
+                # 先 TOPMOST 再 NOTOPMOST，确保能压过外部 HiView ScalerTool 而不永久置顶
+                user32.SetWindowPos(hwnd, wintypes.HWND(-1), 0, 0, 0, 0, flags)
+                user32.SetWindowPos(hwnd, wintypes.HWND(-2), 0, 0, 0, 0, flags)
+                user32.SetForegroundWindow(hwnd)
+            except Exception:  # noqa: BLE001
+                pass
+
     def _on_hiview_new_file_ready(self, path: str) -> None:
         if not path:
             return
@@ -284,9 +310,9 @@ class MainWindow(QMainWindow):
         self._log(f"HiView New 已载入导出 .c 文件：{path}")
         self._detect_profile()
         self._update_actions()
+        self._bring_to_front()
         if self.c_edit.text().strip() and self.worker is None:
             self._start_check()
-
     def _sync_ic_combo(self) -> None:
         """把设置里的 IC 类型同步到下拉框（不触发保存）。"""
         key = (self.settings.get("check.series", "auto") or "auto").lower()

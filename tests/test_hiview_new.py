@@ -363,3 +363,155 @@ def test_parse_hiview_new_c_extracts_sections():
     parsed = parse_hiview_new_c(SAVE_SAMPLE)
     sections = {it.section for it in parsed.items}
     assert {"pinshare", "gpio", "code"} <= sections
+
+
+def test_run_uia_script_hides_console_window(monkeypatch):
+    import subprocess
+    import sys
+
+    from genboardconfig.infra import hiview_scaler_tool as mod
+
+    captured: dict[str, object] = {}
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        return SimpleNamespace(stdout='{"ok": true, "message": "ok", "detail": ""}', stderr="", returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(sys, "platform", "win32")
+    res = mod._run_uia_script("Write-Output 'ok'")
+    assert res.ok
+    kw = captured["kwargs"]
+    assert isinstance(kw, dict)
+    assert kw.get("creationflags") == getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    si = kw.get("startupinfo")
+    assert si is not None
+    assert si.dwFlags & subprocess.STARTF_USESHOWWINDOW
+    assert si.wShowWindow == subprocess.SW_HIDE
+
+
+def test_locate_control_rect_passes_p0_selectors_to_worker(monkeypatch):
+    from genboardconfig.infra import hiview_scaler_tool as mod
+
+    sent: dict[str, object] = {}
+
+    def fake_request(payload, timeout=10.0):
+        sent["payload"] = payload
+        sent["timeout"] = timeout
+        return AutomationResult(
+            ok=True,
+            message="OK",
+            detail='{"x": 100, "y": 200, "width": 80, "height": 30, "name": "Load", "dpi_aware": true, "hwnd": 123}',
+        )
+
+    monkeypatch.setattr(mod._WORKER, "request", fake_request)
+    rect, err = mod.locate_control_rect(
+        r"(?i)^load$",
+        pid=4321,
+        exact_names=["Load"],
+        control_types=["Button"],
+        prefer_window_pattern=r"(?i)(visual\s*debug|\bHSI\b)",
+    )
+    assert err == ""
+    assert rect is not None and rect.name == "Load"
+    payload = sent["payload"]
+    assert payload["op"] == "locate"
+    assert payload["pid"] == 4321
+    assert payload["exact_names"] == ["Load"]
+    assert payload["control_types"] == ["Button"]
+    assert payload["prefer_window_pattern"] == r"(?i)(visual\s*debug|\bHSI\b)"
+
+
+def test_step_configs_enforce_exact_control_types_for_load_and_save():
+    from genboardconfig.ui.hiview_new_wizard import STEP_CONFIGS
+
+    load_cfg = STEP_CONFIGS[4]
+    save_cfg = STEP_CONFIGS[5]
+    assert load_cfg["exact_names"] == ["Load"]
+    assert load_cfg["control_types"] == ["Button"]
+    assert "visual" in str(load_cfg["prefer_window_pattern"]).lower()
+    assert save_cfg["exact_names"] == ["Save"]
+    assert save_cfg["control_types"] == ["Button"]
+    assert "visual" in str(save_cfg["prefer_window_pattern"]).lower()
+
+
+def test_normalize_win_path_and_detect_c_ignores_xlsx(tmp_path: Path):
+    import os
+
+    from genboardconfig.infra.hiview_scaler_tool import normalize_win_path
+    from genboardconfig.ui.hiview_new_wizard import detect_updated_c_file
+
+    if os.name == "nt":
+        assert normalize_win_path("D:/foo/bar/out.c") == r"D:\foo\bar\out.c"
+    assert normalize_win_path("   ") == ""
+
+    c_old = str(tmp_path / "old.c")
+    c_new = str(tmp_path / "new.c")
+    xlsx_new = str(tmp_path / "new.xlsx")
+    before = {c_old: 10.0}
+    after = {c_old: 10.0, xlsx_new: 99.0, c_new: 50.0}
+    assert detect_updated_c_file(before, after) == normalize_win_path(c_new)
+    assert detect_updated_c_file(before, {c_old: 10.0, xlsx_new: 99.0}) is None
+
+
+def test_spotlight_guide_save_captures_new_c_and_ignores_xlsx(tmp_path: Path, monkeypatch):
+    _app()
+    out_dir = tmp_path / "exports"
+    out_dir.mkdir()
+    target = out_dir / "selected.c"
+    actual_c = out_dir / "hv_cal_Pinshare_gen.c"
+    companion_xlsx = out_dir / "hv_cal_Pinshare_gen.xlsx"
+
+    settings = load_settings()
+    monkeypatch.setattr(settings, "save_local_key", lambda k, v: tmp_path / "settings.local.yaml")
+
+    seen_targets: list[str] = []
+
+    def fake_save(save_target, pid):
+        seen_targets.append(save_target)
+        actual_c.write_text("const static UINT32 PinshareArray[][4] = {};\n", encoding="utf-8")
+        companion_xlsx.write_bytes(b"PK")
+        return AutomationResult(ok=True, message="ok")
+
+    guide = HiviewNewSpotlightGuide(
+        settings,
+        launch_fn=lambda path: (SimpleNamespace(pid=123), ""),
+        connect_fn=lambda pid: AutomationResult(ok=True, message="ok"),
+        save_fn=fake_save,
+        locate_fn=lambda *args, **kwargs: (None, "skip"),
+    )
+    guide._step = 4
+    # 模拟 QFileDialog 返回正斜杠路径
+    guide.save_edit.setText(str(target).replace("\\", "/"))
+    guide._do_auto_save()
+    assert guide._worker is not None and guide._worker.wait(5000)
+    _pump(0.15)
+
+    import os
+    if os.name == "nt":
+        assert "/" not in seen_targets[0]
+    assert guide.save_edit.text() == os.path.normpath(str(actual_c))
+    assert "已忽略同批生成的 .xlsx" in guide.status_lbl.text()
+    assert guide.btn_finish.isEnabled()
+    guide.close()
+
+
+def test_on_hiview_new_file_ready_brings_main_window_to_front(tmp_path: Path, monkeypatch):
+    from genboardconfig.ui.main_window import MainWindow
+
+    _app()
+    saved_c = tmp_path / "gen_save.c"
+    saved_c.write_text("const static UINT32 PinshareArray[][4] = {};\n", encoding="utf-8")
+
+    win = MainWindow()
+    try:
+        called: list[str] = []
+        monkeypatch.setattr(win, "_bring_to_front", lambda: called.append("front"))
+        monkeypatch.setattr(win, "_start_check", lambda: called.append("check"))
+        win.c_edit.setText("")
+        win._on_hiview_new_file_ready(str(saved_c))
+        assert win.excel_edit.text() == str(saved_c)
+        assert "front" in called
+    finally:
+        win.close()
