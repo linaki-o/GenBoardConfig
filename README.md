@@ -7,9 +7,9 @@
 
 ---
 
-## 1. 真实场景（NTK / RTK / HIVIEW 三系列已支持）
+## 1. 真实场景（NTK / RTK / ESWIN / HiView New）
 
-界面在「设置 → 项目系列」可切换 **NTK / RTK / HIVIEW**（默认按板级配置文件特征自动识别）。
+界面 IC 类型下拉框可选 **RTK / MTK / NTK / ASL / HiView New / ESWIN**（默认按板级配置文件特征自动识别）；旧版 **HIVIEW（XML 引脚配置）** 已取消前端下拉显示，仅保留后端档案与自动识别兼容。
 
 ### 1.1 NTK 系列（Novatek，端口位表）
 
@@ -63,7 +63,9 @@ L0 行筛选（G 列非空 → 58 行）→ L1 电气属性（`GPI`/`GPO_PP`/`GP
 
 完整规则见 **[docs/comparison_rules.md](docs/comparison_rules.md)**、**[docs/comparison_rules_rtk.md](docs/comparison_rules_rtk.md)** 与 **[docs/comparison_rules_hiview.md](docs/comparison_rules_hiview.md)**。
 
-### 1.3 HIVIEW 系列（XML 引脚配置）
+### 1.3 HIVIEW 系列（XML 引脚配置，已取消前端显示）
+
+> 注：前端下拉框已隐藏旧版 `HIVIEW`（XML），请优先使用 **`HiView New`**（联动 HiView ScalerTool 导出 `.c` 后归一化对比）；以下规则仅保留给 `.xml` 自动识别与历史回归兼容。
 
 - `samples/HIVIEW/Hardware_Software_Interface_24B2N2100F_20260303.xlsx` → 同样是 **HSI** Sheet（表头第 5 行）
 - `samples/HIVIEW/hv_cal_Pinshare_24B2N2100F_lk.xml` → 核对目标是 **XML 引脚配置**：
@@ -271,12 +273,13 @@ graph LR
 
 ```
 config/
-  settings.yaml            模型、批量、阈值、项目系列(auto/ntk/rtk/hiview)
+  settings.yaml            模型、批量、阈值、项目系列(auto/ntk/rtk/hiview_new/eswin)
   column_mapping.yaml      通用列映射
   aliases.yaml             别名与等价值
   profiles/ntk.yaml        ★ NTK 档案：端口位表口径
   profiles/rtk.yaml        ★ RTK 档案：引脚复用表口径
-  profiles/hiview.yaml     ★ HIVIEW 档案：XML 引脚配置口径
+  profiles/hiview_new.yaml ★ HiView New 档案：ScalerTool 导出 .c 归一化对比口径
+  profiles/hiview.yaml     HIVIEW 档案：XML 引脚配置口径（前端已隐藏，仅保留后端兼容）
   prompts/                 check_gpio.md / map_symbols.md / review_functions.md
 src/genboardconfig/
   domain/

@@ -128,24 +128,25 @@ class IcType:
     label: str
     rule: str
     profiles: tuple[str, ...] = ()
+    visible: bool = True
 
 
 # 顺序即前端下拉框顺序；profiles 为空表示尚未接入专用规则（暂按通用规则核对）
+# visible=False 表示仅保留后端/自动识别与历史兼容，不在前端下拉框显示
 IC_TYPES: dict[str, IcType] = {
     "rtk": IcType("rtk", "RTK", "引脚复用表 PINSHARE", ("rtk",)),
     "mtk": IcType("mtk", "MTK", "尚未接入专用规则"),
     "ntk": IcType("ntk", "NTK", "端口位表 PORT_X_DEFAULT_OUT/DIR/PP", ("ntk", "hsi")),
     "asl": IcType("asl", "ASL", "尚未接入专用规则"),
-    "hiview": IcType("hiview", "HiView", "XML 引脚配置", ("hiview",)),
+    "hiview": IcType("hiview", "HiView", "XML 引脚配置", ("hiview",), visible=False),
     "hiview_new": IcType("hiview_new", "HiView New", "ScalerTool 导出 .c 文本对比", ("hiview_new",)),
     "eswin": IcType("eswin", "ESWIN", "引脚功能表 PIN_CFG_<n>", ("eswin",)),
 }
 
 
 def ic_type_options() -> list[tuple[str, str]]:
-    """前端下拉框选项：[(key, 显示名)]。"""
-    return [(ic.key, ic.label) for ic in IC_TYPES.values()]
-
+    """前端下拉框选项：[(key, 显示名)]（仅返回 visible=True 的类型）。"""
+    return [(ic.key, ic.label) for ic in IC_TYPES.values() if ic.visible]
 
 def ic_type_label(series: str) -> str:
     ic = IC_TYPES.get((series or "").lower())

@@ -1,6 +1,7 @@
-# HIVIEW 系列核对规则（已实现）
+# HIVIEW 系列核对规则（XML · 前端已隐藏，仅保留后端兼容）
 
 > 适用范围：`config/profiles/hiview.yaml`（档案 id `hiview`，`c_config.kind: hiview_xml`）。
+> 前端 IC 类型下拉框已取消显示旧版 `HIVIEW`（请优先使用 `HiView New`）；本文档与后端解析逻辑仅保留给 `.xml` 自动识别与历史回归兼容。
 > 板级配置为 **XML 引脚配置表**，Excel 侧仍是 GPIO 分配表（HSI Sheet）。
 > 实现见 `src/genboardconfig/domain/hiview.py` 与 `src/genboardconfig/infra/cconfig/hiview_xml.py`。
 

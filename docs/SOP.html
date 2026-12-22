@@ -160,7 +160,7 @@ figcaption b{color:var(--ink2)}
     <span>适用软件 genboardconfig 0.1.0</span>
     <span>运行平台 Windows 10 / 11</span>
     <span>Python ≥ 3.10（实测 3.12.10）</span>
-    <span>支持系列 NTK / RTK / HIVIEW</span>
+    <span>支持系列 NTK / RTK / ESWIN / HiView New</span>
   </div>
 </div>
 
@@ -186,7 +186,7 @@ figcaption b{color:var(--ink2)}
     <div><b>输入 A</b><span>GPIO 分配表 Excel（<code>*.xlsx</code> / <code>*.XLSX</code>）</span></div>
     <div><b>输入 B</b><span>板级配置源文件（<code>*.c</code> / <code>*.h</code> / <code>*.xml</code>）</span></div>
     <div><b>输出</b><span>差异预览 + 受控写回 + HTML/CSV 核对报告</span></div>
-    <div><b>适用系列</b><span>NTK（Novatek 端口位表）/ RTK（Realtek 引脚复用）/ HIVIEW（XML 引脚配置）</span></div>
+    <div><b>适用系列</b><span>NTK（Novatek 端口位表）/ RTK（Realtek 引脚复用）/ ESWIN（PIN_CFG_&lt;n&gt;）/ HiView New（ScalerTool 导出 .c 归一化对比）；旧版 HIVIEW XML 已取消前端显示</span></div>
   </div>
 
   <div class="note tip">
@@ -654,9 +654,9 @@ GenBoardConfig/
   <div class="step" id="s3-1">
     <div class="hd"><span class="n">1</span><h3>选择文件</h3></div>
     <ol>
-      <li><b>GPIO 表</b>：点「浏览…」选择 GPIO 分配 Excel（<code>*.xlsx</code> / <code>*.XLSX</code>）。工具会自动定位 <code>HSI</code> 工作表并探测表头。</li>
-      <li><b>板级配置</b>：点「浏览…」选择板级配置文件（<code>*.c</code> / <code>*.h</code> / <code>*.xml</code>），通常是 <code>BoardCfg.h</code>（NTK）、<code>*PINSHARE.h</code>（RTK）或 <code>*Pinshare*.xml</code>（HIVIEW）。</li>
-      <li>选择完成后<b>立即自动识别核对档案</b>：按「设置 → 项目系列」或板级配置文件的特征（<code>detect_series</code>）判定为 NTK / RTK / HIVIEW，并写入左下角「核对档案」。</li>
+      <li><b>GPIO 表</b>：点「浏览…」选择 GPIO 分配 Excel（<code>*.xlsx</code> / <code>*.XLSX</code>）。工具会自动定位 <code>HSI</code> 工作表并探测表头。<b>HiView New</b> 模式下将弹出高亮引导，联动 HiView ScalerTool 导出 <code>.c</code> 文件（忽略伴生 <code>.xlsx</code>）。</li>
+      <li><b>板级配置</b>：点「浏览…」选择板级配置文件（<code>*.c</code> / <code>*.h</code> / <code>*.xml</code>），通常是 <code>BoardCfg.h</code>（NTK）、<code>*PINSHARE.h</code>（RTK）或 <code>*Pinshare*.c</code>（HiView New）。</li>
+      <li>选择完成后<b>立即自动识别核对档案</b>：按 IC 类型下拉框或板级配置文件的特征（<code>detect_series</code>）判定并写入左下角「核对档案」（旧版 HIVIEW XML 已取消前端下拉显示，仅保留后端自动识别兼容）。</li>
     </ol>
     <div class="note tip">
       <b>可选：先设置行过滤</b>

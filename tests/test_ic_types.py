@@ -28,11 +28,9 @@ def test_ic_type_options_cover_all_vendors():
         "mtk",
         "ntk",
         "asl",
-        "hiview",
         "hiview_new",
         "eswin",
     ]
-
 
 def test_supported_ic_types_use_their_own_profile():
     settings = load_settings()
@@ -73,7 +71,7 @@ def test_main_window_ic_selector_switches_rules():
     win = MainWindow()
     try:
         keys = [win.ic_combo.itemData(i) for i in range(win.ic_combo.count())]
-        assert keys == ["auto", "rtk", "mtk", "ntk", "asl", "hiview", "hiview_new", "eswin", "generic"]
+        assert keys == ["auto", "rtk", "mtk", "ntk", "asl", "hiview_new", "eswin", "generic"]
 
         saved: list[str] = []
         win.settings.save_local_key = lambda path, value: saved.append(path)
